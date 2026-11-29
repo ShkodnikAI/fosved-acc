@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  MLOG_VERSION: v0.40.1
-  MLOG_SHA256: 066c3f9ac4b7bcaab3072812eef14a07b368bf1d758dcb9b10ee009f9791afba
+  MLOG_VERSION: v0.40.2
+  MLOG_SHA256: f828a286589b9db525b470478e9a1d42a0f4411b588a09277161d6147c45a688
 
 jobs:
   layout:
@@ -43,6 +43,9 @@ jobs:
             mlog audit "$f" | tee audit.log
             if grep -q '\[ERROR\]' audit.log; then echo "audit ERROR в $f"; exit 1; fi
           done
+          # #57 П.2 — критерий приёмки корневой формой: движок 0.40.2 видит
+          # allow-комментарии импортируемых модулей (№1018: per-module suppression).
+          mlog check app.mlog --root app.mlog
       - name: Passport validation
         run: mlog run tests/passport/run.mlog | tee /dev/stderr | grep -q "FAIL=0"
 
