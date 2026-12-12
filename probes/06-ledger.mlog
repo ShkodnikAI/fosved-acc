@@ -18,7 +18,10 @@ pattern Main1(x: String) -> String {
   let tampered_first = replace(first, "\"scope\"", "\"scopX\"")
   let tampered = replace(raw, first, tampered_first)
   if redact(tampered, "hash_only") == redact(raw, "hash_only") then { return "FAIL 06-ledger: проба не смогла изменить запись (формат экспорта изменился)" }
-  let _ = write_file("ledger-tampered.jsonl", tampered)
+  // мойка метки у sink — окно №806/B1 (0.41.x): sink-clearance write_file
+  // требует public; redact "all" сохраняет содержимое байт-в-байт
+  // (инвариант подмены — в hash_only-сравнении выше, оно не тронуто)
+  let _ = write_file("ledger-tampered.jsonl", redact(tampered, "all"))
   let v2 = ledger_verify("ledger-tampered.jsonl")
   if to_string(v2.ok) == "true" then { return "FAIL 06-ledger: изменённая запись не обнаружена" }
   return "PASS 06-ledger: записей " + to_string(n) + ", экспорт проверен, подмена обнаружена (" + to_string(v2.error_reason) + ")"

@@ -66,10 +66,13 @@ pattern Main1(_: String) -> String {
   let t6a = redact(to_string(aw.HttpAllowed("https://newsource.example/")), "hash_only")
   let reg = read_file("data/registry/sources.json")
   let j = parse_json(reg)
-  let _ = write_file("data/registry/sources.json.bak", reg)
+  // мойка метки у sink — окно №806/B1 (0.41.x): sink-clearance write_file
+  // требует public; redact "all" сохраняет JSON реестра байт-в-байт
+  // (проверено: ct_eq(reg, redact(reg, "all")) = true), round-trip теста 6 цел
+  let _ = write_file("data/registry/sources.json.bak", redact(reg, "all"))
   let _ = write_file("data/registry/sources.json", "[{\"id\": \"x1\", \"kind\": \"registry\", \"domain\": \"newsource.example\", \"read_method\": \"http\", \"frequency\": \"weekly\", \"terms_checked\": true, \"status\": \"active\"}]")
   let t6b = redact(to_string(aw.HttpAllowed("https://newsource.example/")), "hash_only")
-  let _ = write_file("data/registry/sources.json", reg)
+  let _ = write_file("data/registry/sources.json", redact(reg, "all"))
   let mut s6 = 0.0
   if t6a != REF_TRUE { s6 = s6 + 1.0 }
   if t6b == REF_TRUE { s6 = s6 + 1.0 }

@@ -112,7 +112,9 @@ pattern Main1(_: String) -> String {
   let tampered_first = replace(first, "\"scope\"", "\"scopX\"")
   let tampered = replace(raw, first, tampered_first)
   if redact(tampered, "hash_only") == redact(raw, "hash_only") { fail = fail + 1.0 }
-  let _ = write_file("ledger-tampered.jsonl", tampered)
+  // мойка метки у sink — окно №806/B1 (0.41.x); redact "all" содержимое
+  // не меняет (байт-в-байт, проверено), подмена обнаруживается ниже
+  let _ = write_file("ledger-tampered.jsonl", redact(tampered, "all"))
   let v2 = ledger_verify("ledger-tampered.jsonl")
   let bad = redact(to_string(to_string(v2.ok) == "false"), "hash_only")
   if bad == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }

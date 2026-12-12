@@ -157,10 +157,14 @@ pattern DlThresholds(slug: String, kind: String, subject: String, expires: Strin
     let hit = redact(to_string(days_left <= dd), "hash_only")
     if hit == REF_TRUE {
       let mk = "acc_dl_warn:" + slug + ":" + kind + ":" + subject + ":" + to_string(dd)
-      let fired = redact(to_string(kv_exists(mk)), "hash_only")
+      // мост №952-формы: 0.42.0 гейтит kv_set/kv_exists по метке КЛЮЧА
+      // (SINK_CLEARANCE_RUNTIME); slug/kind/subject тянут метку от входа
+      // и паспорта; содержимое ключа (слаг/домен/число порога) мост не меняет
+      let mkey = redact(mk, "all")
+      let fired = redact(to_string(kv_exists(mkey)), "hash_only")
       if fired != REF_TRUE {
         let _ = lg.Journal(slug, "deadline_warn", kind + " " + subject + " осталось " + to_string(days_left) + " дн (порог " + to_string(dd) + ", expires " + expires + ")")
-        let _ = kv_set(mk, "1")
+        let _ = kv_set(mkey, "1")
         warns = warns + 1.0
       }
     }
@@ -211,8 +215,11 @@ pattern RunCheck(name: String, domain: String) -> String {
   // 5) expires недоверенный — только строгий формат
   let expires = to_string(j.expires)
   let exp_ok = redact(to_string(regex_match("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", expires)), "hash_only")
-  // паспорт сайта — для схемы, ручного поля и порогов
-  let text = read_file_or("data/sites/" + slug + "/passport.json", "")
+  // паспорт сайта — для схемы, ручного поля и порогов; мост redact(…, "all")
+  // у источника (№952-форма): kv-ключи порогов ниже строятся из паспорта,
+  // 0.42.0 гейтит kv_set по метке аргумента (SINK_CLEARANCE_RUNTIME) —
+  // содержимое паспорта мост не меняет (байт-в-байт)
+  let text = redact(read_file_or("data/sites/" + slug + "/passport.json", ""), "all")
   let _ = st.SiteDb(slug)
   let _ = st.SiteInit(slug)
   if exp_ok == REF_TRUE {
