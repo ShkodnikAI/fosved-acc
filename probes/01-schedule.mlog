@@ -6,6 +6,11 @@
 // ("actor", "carrier:cron_run", ttl) — форма из docs/upgrade.md Metalogos.
 // Срабатывание по времени идёт только в `mlog serve` (scheduler tick 5 с) —
 // в этой пробе не проверяется, см. отчёт.
+// 0.42.0 (№957/ADR-0211 §3): мандат approval_issue из .mlog больше НЕ
+// засчитывается (actor_verified=false, fail-closed); миграционное окно —
+// `profile legacy { approval: warn }` в entry-программе (ниже). Мандат
+// оставлен как историческая форма вызова API.
+profile legacy { approval: warn }
 pattern Main1(x: String) -> String {
   let job = cron_add("*/5 * * * *", "acc-probe-tick", "Europe/Minsk", "skip")
   let id = to_string(job.id)
