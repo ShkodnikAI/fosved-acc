@@ -1,84 +1,148 @@
-// Mini App — сессии по подписанной ссылке (наряд АСС-2.2, A.1; ТЗ §14, §11).
+// Mini App — валидация initData Telegram (наряд #61, редизайн выдачи
+// токена; ТЗ §14, §11).
 //
-// SessionIssue() — токен "<exp>.<hmac_sha256(ACC_SESSION_SECRET, "acc-app:" + exp)>",
-// exp = now_unix() + 1800 (30 минут, ТЗ §14).
+// Прежняя схема АСС-2.2 (подписанная ссылка #s=<exp>.<hmac>) удалена:
+// мост redact(url, "all") в SecSendAppButton метил URL public, но
+// энтропийная сеть №952 маскировала hmac-часть токена — ссылка кнопки
+// /app была мертва с 26.11 (PR #58). В новом дизайне секрет вообще не
+// эгрессит: кнопка открывает /app без фрагмента, Telegram сам прикладывает
+// подписанные данные сессии (#tgWebAppData=…), сервер валидирует подпись
+// ключом бота. SessionIssue удалён вместе со схемой; ACC_SESSION_SECRET
+// больше не читается никем.
 //
-// SessionValid(tok) — формат (<exp> — число, <sig> — hex 64), срок, подпись.
-// Сравнения — redact(…, "hash_only") С ОБЕИХ сторон (решение диспатча #20:
-// redact(…, "all") маскирует похожие на токены значения — Metalogos-#1317,
-// FOSVED-office-v2 #546 — и ломает сравнение). Все решения по недоверенным
-// данным (токен из заголовка/ссылки) — через inline-барьер (рецепт #546).
-// Пустой ACC_SESSION_SECRET → false (fail-closed; маршруты дают 503, бот —
-// «не настроено»).
+// InitDataValid(data) — канон Telegram WebApps (наряд #61 §2):
+//   1. fail-closed: TELEGRAM_BOT_TOKEN_ACC пуст/Err (вне allowlist в
+//      serve → "()") → false — валидных initData нет;
+//   2. поля: split(data, "&") → «k=v»; hash (hex64, regex) выделить,
+//      signature исключить, остальные — sort() по полной строке «k=v»
+//      (лексикографика по ключу; конфликтов префиксов нет — фикстуры
+//      тестов); значения urlencoded — «=»/«&» внутри значений закодированы
+//      (%3D/%26), первый «=» пары — разделитель ключа;
+//   3. data_check_string = пары (кроме hash и signature), склеенные "\n";
+//   4. secret = hmac_sha256("WebAppData", bot_token) — hex-строка;
+//      calc = hmac_sha256(secret, data_check_string);
+//   5. ct_eq(calc, hash) — вердикт доверен для решений (REFERENCE:
+//      «comparing an untrusted token against the expected secret IS
+//      the validation»), без утечки по времени;
+//   6. свежесть: auth_date + 3600 ≥ now_unix() (кнопка «ссылка на 30
+//      минут» заменена свежестью initData — Telegram переподписывает
+//      данные при каждом открытии);
+//   7. владелец: поле user — urlencoded-JSON, id всегда первый ключ и
+//      число без кавычек: contains(user, "%22id%22%3A" + owner + "%2C") —
+//      хвостовая %2C отсекает substring-ловушку (id=111…9 не матчится
+//      под owner=111…). Пробел языка: url_decode в билтинах нет
+//      (наряд #61) — проверка по кодированной форме, негативные
+//      фикстуры обязательны.
 //
-// Почему не initData (факт наряда): стандартная проверка Telegram Mini App
-// требует ключом HMAC сырые байты первого HMAC; hmac_sha256 возвращает
-// hex-строку и принимает String-ключ — выполнимость не установлена. Подпись
-// ссылки считается hex-ключом — это проверяемо.
+// Все решения по недоверенным данным (initData из заголовка X-ACC-Session)
+// — через inline-барьер redact(…, "hash_only") с обеих сторон (решение
+// диспатча #20 / рецепта #546: redact(…, "all") маскирует токен-подобные
+// значения и ломает сравнение).
 //
-// Факты платформы (REFERENCE 0.32.0, проба сессии): hmac_sha256(key,
-// message) -> 64 hex (строка 1065); now_unix() -> Float (секунды UTC).
+// Соответствие openssl-рецепту наряда (фикстуры тестов) проверено пробой
+// на 0.42.0: hmac_sha256("WebAppData", bot) = openssl dgst -hmac
+// "WebAppData"; hmac_sha256(hex-секрет, dcs) = openssl dgst -hmac
+// <hex-секрет> — побайтово.
+//
+// Факты платформы (REFERENCE, пробы): hmac_sha256(key, message) -> 64 hex;
+// now_unix() -> Float; substring клэмпится по длине (probe #61).
 
-pattern SessionIssue() -> String {
-  // секрет вне allowlist в serve — Err (ENV_NOT_PERMITTED) → try → "()":
-  // пустой токен (выдача без секрета невозможна — fail-closed)
+pattern InitDataValid(data: String) -> Bool {
   let REF_TRUE = redact(to_string(true), "hash_only")
-  let secret = try env_or("ACC_SESSION_SECRET", "")
-  let secret_s = to_string(secret)
-  let no_secret = redact(to_string(secret_s == "()" or secret_s == ""), "hash_only")
-  if no_secret == REF_TRUE {
-    return ""
+  // 0) fail-closed: токен бота не настроен/недоступен (Err вне allowlist
+  // в serve → "()") — валидных initData нет
+  let bot = try env_or("TELEGRAM_BOT_TOKEN_ACC", "")
+  let bot_s = to_string(bot)
+  let bot_bad = redact(to_string(bot_s == "()" or bot_s == ""), "hash_only")
+  if bot_bad == REF_TRUE {
+    return false
   }
-  // exp — целые секунды (to_int): дробный to_string(Float) рождает
-  // лишнюю точку в токене "<exp>.<sig>" (проба сессии)
-  let exp = to_int(now_unix() + 1800.0)
-  let exp_s = to_string(exp)
-  let mac = hmac_sha256(secret_s, "acc-app:" + exp_s)
-  return exp_s + "." + mac
-}
+  // владелец: id из env; Err/пустое → needle не сматчится (id — непустое
+  // число в реальном user-JSON) — fail-closed по построению
+  let owner = try env_or("ACC_OWNER_TG_ID", "")
+  let owner_s = to_string(owner)
 
-pattern SessionValid(tok: String) -> Bool {
-  let REF_TRUE = redact(to_string(true), "hash_only")
-  // 0) fail-closed: секрет не настроен/недоступен (Err вне allowlist) —
-  // валидных сессий нет
-  let secret = try env_or("ACC_SESSION_SECRET", "")
-  let secret_s = to_string(secret)
-  let sec_bad = redact(to_string(secret_s == "()" or secret_s == ""), "hash_only")
-  if sec_bad == REF_TRUE {
+  // 1) разбор полей: hash и signature НЕ входят в data_check_string;
+  // auth_date/user выделяются для проверок, но в dcs входят как обычные
+  // пары (фикстуры наряда: dcs = "auth_date=…\nuser=…")
+  let pairs = split(data, "&")
+  let mut dcs_parts = []
+  let mut hash_val = ""
+  let mut auth_date_s = ""
+  let mut user_val = ""
+  each pr in pairs {
+    let p = to_string(pr)
+    let p5 = substring(p, 0.0, 5.0)
+    let p10 = substring(p, 0.0, 10.0)
+    let is_hash = redact(to_string(p5 == "hash="), "hash_only")
+    if is_hash == REF_TRUE {
+      hash_val = substring(p, 5.0, len(p))
+    } else {
+      let is_sig = redact(to_string(p10 == "signature="), "hash_only")
+      if is_sig != REF_TRUE {
+        dcs_parts = push(dcs_parts, p)
+      }
+      let is_user = redact(to_string(p5 == "user="), "hash_only")
+      if is_user == REF_TRUE {
+        user_val = substring(p, 5.0, len(p))
+      }
+      let is_auth = redact(to_string(p10 == "auth_date="), "hash_only")
+      if is_auth == REF_TRUE {
+        auth_date_s = substring(p, 10.0, len(p))
+      }
+    }
+  }
+
+  // 2) hash: hex 64 (сигнатура hmac_sha256)
+  let hash_fmt = redact(to_string(regex_match("^[0-9a-f]{64}$", hash_val)), "hash_only")
+  if hash_fmt != REF_TRUE {
     return false
   }
-  // 1) формат: "<exp>.<sig>" — exp число, sig hex 64 (hmac_sha256)
-  let parts = split(tok, ".")
-  let np = len(parts)
-  let two = redact(to_string(to_float(to_string(np)) == 2.0), "hash_only")
-  if two != REF_TRUE {
+
+  // 3) auth_date: число; свежесть 3600 с (Telegram переподписывает при
+  // каждом открытии — просроченный срез отвергается)
+  let ad_fmt = redact(to_string(regex_match("^[0-9]+$", auth_date_s)), "hash_only")
+  if ad_fmt != REF_TRUE {
     return false
   }
-  let exp_s = to_string(get(parts, 0.0))
-  let sig = to_string(get(parts, 1.0))
-  let exp_fmt = redact(to_string(regex_match("^[0-9]+$", exp_s)), "hash_only")
-  if exp_fmt != REF_TRUE {
+  let ad = try to_float(auth_date_s)
+  let ad_err = redact(to_string(ad), "hash_only")
+  if ad_err == redact("()", "hash_only") {
     return false
   }
-  let sig_fmt = redact(to_string(regex_match("^[0-9a-f]{64}$", sig)), "hash_only")
-  if sig_fmt != REF_TRUE {
+  // NB: результат try to_float — обёртка (Struct), в арифметику напрямую
+  // нельзя (TYPE_MISMATCH Struct + Float) — перепарс-идиома (как в
+  // прежнем SessionValid): to_float(to_string(…))
+  let ad_f = to_float(to_string(ad))
+  let stale = redact(to_string(now_unix() > ad_f + 3600.0), "hash_only")
+  if stale == REF_TRUE {
     return false
   }
-  // 2) срок: exp больше текущего unix-времени
-  let exp = try to_float(exp_s)
-  let exp_err = redact(to_string(exp), "hash_only")
-  if exp_err == redact("()", "hash_only") {
+
+  // 4) владелец: id — первый ключ user-JSON (число без кавычек),
+  // хвостовая %2C — substring-гвард (id=111…9 ≠ owner=111…)
+  let needle = "%22id%22%3A" + owner_s + "%2C"
+  let is_owner = redact(to_string(contains(user_val, needle)), "hash_only")
+  if is_owner != REF_TRUE {
     return false
   }
-  let fresh = redact(to_string(to_float(to_string(exp)) > now_unix()), "hash_only")
-  if fresh != REF_TRUE {
-    return false
+
+  // 5) data_check_string: сортировка полных пар «k=v», склейка "\n"
+  let sorted = sort(dcs_parts)
+  let mut dcs = ""
+  let mut first = true
+  each item in sorted {
+    if first != true { dcs = dcs + "\n" }
+    dcs = dcs + to_string(item)
+    first = false
   }
-  // 3) подпись: hmac секретом по тому же exp; hash_only с обеих сторон
-  let mac = hmac_sha256(secret_s, "acc-app:" + exp_s)
-  let eq = redact(to_string(mac), "hash_only") == redact(to_string(sig), "hash_only")
-  let eq_ok = redact(to_string(eq), "hash_only")
-  if eq_ok != REF_TRUE {
+
+  // 6) подпись: секрет = HMAC("WebAppData", токен_бота) [hex];
+  //    calc = HMAC(секрет, dcs) — сравнение ct_eq
+  let secret = hmac_sha256("WebAppData", bot_s)
+  let calc = hmac_sha256(secret, dcs)
+  let eq = redact(to_string(ct_eq(calc, hash_val)), "hash_only")
+  if eq != REF_TRUE {
     return false
   }
   return true
