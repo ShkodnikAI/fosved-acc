@@ -244,7 +244,7 @@ jobs:
           # маршруты, когда serve уже поднялся; duty при сбое сайта ждёт
           # 60 с подтверждения) — ждём её до ~180 с.
           for i in $(seq 1 90); do
-            docker logs acc 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' && break
+            docker logs acc 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' && break
             sleep 2
           done
           docker logs acc > acc-run1.log 2>&1
@@ -252,7 +252,7 @@ jobs:
           # Проверка 1: строка сида в логе старта.
           grep -q '^seed: sites=1 registry=3 static=3$' acc-run1.log
           # Проверка D.2.1: все три расписания зарегистрированы на старте.
-          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' acc-run1.log
+          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run1.log
           # Проверка 2: паспорт сайта оказался на диске.
           docker exec acc test -f /app/data/sites/tega/passport.json
           # Проверка 4: /health → ok.
@@ -274,13 +274,13 @@ jobs:
             sleep 1
           done
           for i in $(seq 1 90); do
-            docker logs acc2 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' && break
+            docker logs acc2 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' && break
             sleep 2
           done
           docker logs acc2 > acc-run2.log 2>&1
           tail -20 acc-run2.log
           grep -q '^seed: sites=1 registry=3 static=3$' acc-run2.log
-          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' acc-run2.log
+          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run2.log
           # Проверка 3: маркер состояния пережил перезапуск.
           docker exec acc2 test -f /app/data/sites/tega/state.marker
           # Проверка D.2.2: повторный старт не создал дублей duty-tick —

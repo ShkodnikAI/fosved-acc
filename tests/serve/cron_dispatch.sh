@@ -92,25 +92,31 @@ mlogserver {
     return respond("200 " + json_encode({status: status}))
   }
   route "/internal/duty/bootstrap" method=GET {
-    let expected = env_or("ACC_INTERNAL_TOKEN", "")
-    let got = request_header("X-Internal-Token")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(to_string(expected), "hash_only")), "hash_only")
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" { return respond("503 " + json_encode({error: "internal token not configured"})) }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok != redact(to_string(true), "hash_only") { return respond("401 " + json_encode({error: "unauthorized"})) }
     let report = duty.DutyBootstrap()
     return respond("200 " + json_encode({report: redact(report, "all")}))
   }
   route "/internal/deadlines/bootstrap" method=GET {
-    let expected = env_or("ACC_INTERNAL_TOKEN", "")
-    let got = request_header("X-Internal-Token")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(to_string(expected), "hash_only")), "hash_only")
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" { return respond("503 " + json_encode({error: "internal token not configured"})) }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok != redact(to_string(true), "hash_only") { return respond("401 " + json_encode({error: "unauthorized"})) }
     let report = dl.DlBootstrap()
     return respond("200 " + json_encode({report: redact(report, "all")}))
   }
   route "/internal/secretary/bootstrap" method=GET {
-    let expected = env_or("ACC_INTERNAL_TOKEN", "")
-    let got = request_header("X-Internal-Token")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(to_string(expected), "hash_only")), "hash_only")
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" { return respond("503 " + json_encode({error: "internal token not configured"})) }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok != redact(to_string(true), "hash_only") { return respond("401 " + json_encode({error: "unauthorized"})) }
     let report = sec.SecBootstrap()
     return respond("200 " + json_encode({report: redact(report, "all")}))
@@ -351,12 +357,13 @@ mlogserver {
     return respond("200 {\"status\":\"ok\"}")
   }
   route "/internal/duty/bootstrap" method=GET {
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok == redact(to_string(false), "hash_only") {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -386,5 +393,97 @@ if [ "$code_empty" != "503" ]; then
 fi
 echo "A.1-бис: пустой env → $code_empty (503 fail-closed)"
 
-echo "SERVE cron-dispatch OK: firing×4 (DutyTickAll/DeliverTickAll/SecSummaryOnce/DlTickAll), dispatch error=0, побочные эффекты есть (health_checks, acc_summary_day); A.1-бис: спецсимвольный токен заголовком → 200, неверный/без → 401, пустой env → 503"
+# ── шаг 6-бис (#54 A.1-пента, аудит 25.11): значение переменной с
+# хвостовыми пробелом/переводом строки (Render) — заголовок их
+# нормализует, env() нет → прежняя схема давала 401 при верном токене
+# (проба 17: raw mismatch / trim match). Маршруты теперь сравнивают
+# после trim обеих сторон → тот же сценарий обязан дать 200.
+cat > "$WORK/serve_ws.mlog" <<'EOM'
+mlogserver {
+  port: 18118
+  host: "127.0.0.1"
+  route "/internal/duty/bootstrap" method=GET {
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" {
+      return respond("503 " + json_encode({error: "internal token not configured"}))
+    }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
+    if ok == redact(to_string(false), "hash_only") {
+      return respond("401 " + json_encode({error: "unauthorized"}))
+    }
+    return respond("200 ok")
+  }
+}
+EOM
+METALOGOS_SERVE_BACKEND=interpreter \
+METALOGOS_SERVE_ALLOW_ENV=1 \
+ACC_INTERNAL_TOKEN="$(printf '\164\157\153\55\167\163\40\12')" \
+"$ML" serve "$WORK/serve_ws.mlog" > "$WORK/serve_ws.log" 2>&1 &
+SRV3=$!
+up3=0
+for _ in $(seq 1 80); do
+  kill -0 "$SRV3" 2>/dev/null || break
+  code_ws_probe=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:18118/internal/duty/bootstrap" 2>/dev/null || true)
+  [ -n "$code_ws_probe" ] && up3=1 && break
+  sleep 0.25
+done
+code_ws=""; code_ws_bad=""
+if [ "$up3" = "1" ]; then
+  code_ws=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: tok-ws" "http://127.0.0.1:18118/internal/duty/bootstrap")
+  code_ws_bad=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: wrong" "http://127.0.0.1:18118/internal/duty/bootstrap")
+fi
+kill "$SRV3" 2>/dev/null || true; wait "$SRV3" 2>/dev/null
+if [ "$code_ws" != "200" ] || [ "$code_ws_bad" != "401" ]; then
+  echo "SERVE cron-dispatch FAIL: A.1-пента ws-токен (ws=$code_ws bad=$code_ws_bad, ожидаю 200/401)"; exit 1
+fi
+echo "A.1-пента: env с хвостовым « \n» + чистый заголовок → $code_ws (trim), неверный → $code_ws_bad"
+
+# ── шаг 6-тер (#54 A.1-кватер, аудит 25.11): имя ВНЕ allowlist при
+# выключенном SERVE_ALLOW_ENV — env() даёт Err (to_string == "()",
+# проба 17) — обязан быть 503 «не настроено», а не 401 (прежняя
+# проверка expected == "" пропускала маркер).
+cat > "$WORK/serve_gated.mlog" <<'EOM'
+mlogserver {
+  port: 18119
+  host: "127.0.0.1"
+  route "/internal/duty/bootstrap" method=GET {
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" {
+      return respond("503 " + json_encode({error: "internal token not configured"}))
+    }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
+    if ok == redact(to_string(false), "hash_only") {
+      return respond("401 " + json_encode({error: "unauthorized"}))
+    }
+    return respond("200 ok")
+  }
+}
+EOM
+METALOGOS_SERVE_BACKEND=interpreter \
+METALOGOS_ENV_ALLOWLIST="SOME_OTHER_NAME" \
+ACC_INTERNAL_TOKEN="$ACC_TOKEN_TEST" \
+"$ML" serve "$WORK/serve_gated.mlog" > "$WORK/serve_gated.log" 2>&1 &
+SRV4=$!
+up4=0
+for _ in $(seq 1 80); do
+  kill -0 "$SRV4" 2>/dev/null || break
+  code_gated_probe=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:18119/internal/duty/bootstrap" 2>/dev/null || true)
+  [ -n "$code_gated_probe" ] && up4=1 && break
+  sleep 0.25
+done
+code_gated=""
+if [ "$up4" = "1" ]; then
+  code_gated=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: $ACC_TOKEN_TEST" "http://127.0.0.1:18119/internal/duty/bootstrap")
+fi
+kill "$SRV4" 2>/dev/null || true; wait "$SRV4" 2>/dev/null
+if [ "$code_gated" != "503" ]; then
+  echo "SERVE cron-dispatch FAIL: A.1-кватер имя вне allowlist → $code_gated (ожидаю 503)"; exit 1
+fi
+echo "A.1-кватер: имя вне allowlist (Err → \"()\") → $code_gated (503 fail-closed)"
+
+echo "SERVE cron-dispatch OK: firing×4 (DutyTickAll/DeliverTickAll/SecSummaryOnce/DlTickAll), dispatch error=0, побочные эффекты есть (health_checks, acc_summary_day); A.1-бис: спецсимвольный токен заголовком → 200, неверный/без → 401, пустой env → 503; A.1-кватер: имя вне allowlist → 503; A.1-пента: env с хвостовым « \n» → 200"
 exit 0

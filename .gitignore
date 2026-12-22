@@ -6,3 +6,4 @@ data/*
 *.sqlite*
 *.jsonl
 __pycache__/
+bin-local/

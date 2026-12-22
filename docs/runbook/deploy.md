@@ -36,7 +36,7 @@
 
 | Имя | Что положить |
 |---|---|
-| `ACC_INTERNAL_TOKEN` | случайная строка (например, `openssl rand -hex 32`) — токен внутренних маршрутов |
+| `ACC_INTERNAL_TOKEN` | случайная строка (например, `openssl rand -hex 32`) — токен внутренних маршрутов. Вставлять значение без кавычек и без хвостовых пробелов/перевода строки: заголовок нормализует их, `env()` — нет (источник 401 при «верном» токене, #54 A.1-пента; сравнение в маршрутах — после trim обеих сторон, контроль — `token_len` в строке `bootstrap:` лога старта) |
 | `TELEGRAM_BOT_TOKEN_ACC` | токен бота АСС из @BotFather |
 | `ACC_TELEGRAM_WEBHOOK_SECRET` | случайная строка 32+ символов — секрет webhook Telegram |
 | `ACC_OWNER_TG_ID` | Telegram id владельца (только он получает ответы) |
@@ -109,6 +109,13 @@
 3. `curl -fsS -H "X-Internal-Token: <ACC_INTERNAL_TOKEN>" "https://<имя-сервиса>.onrender.com/internal/ledger/verify"`
    → `{"ok":true,"count":N}` (токен — заголовком, не в URL: символы
    `+/=&%#` искажаются разбором query (#54 A.1-бис); токен не выводить в логи).
+3-бис. В логе старта контейнера (Render → Logs) найти строку `bootstrap: duty=… deadlines=… secretary=… token_len=… allowlist_has_token=…`.
+   Расшифровка (#54): `200` — джоба зарегистрирована; `503` — «не настроено» (пустое значение или имя вне
+   `METALOGOS_ENV_ALLOWLIST` при выключенном `METALOGOS_SERVE_ALLOW_ENV`); `401` — значение не совпало
+   (проверить `token_len`: если на 1–2 больше видимой длины значения — в Render хвостовой пробел/перевод строки,
+   пересохранить значение); `allowlist_has_token=no` — добавить `ACC_INTERNAL_TOKEN` в список
+   `METALOGOS_ENV_ALLOWLIST`. После строки с тремя `200` в логе идут `[cron] firing: …` Дежурного (период
+   паспорта) и `DeliverTickAll` каждую минуту; `[cron] dispatch … error` быть не должно.
 4. Через 15 минут: UptimeRobot — up; Healthchecks — up (пинги пошли).
 5. Написать боту `/status` → ответ с цветом сайтов (ожидание:
    «ТЭГА ПЛЮС — зелёный»).

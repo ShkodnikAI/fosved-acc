@@ -69,7 +69,18 @@ if [ -n "${ACC_INTERNAL_TOKEN:-}" ]; then
   d=$(curl -s -o /dev/null -w '%{http_code}' --max-time 180 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/duty/bootstrap")
   l=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/deadlines/bootstrap")
   s=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/secretary/bootstrap")
-  echo "bootstrap: duty=${d} deadlines=${l} secretary=${s}"
+  # #54 A.1-кватер/пента (аудит 25.11): диагностика БЕЗ значения.
+  # token_len — длина значения переменной: хвостовые пробел/перевод
+  # строки в Render дают len на 1-2 больше видимого значения (заголовок
+  # их нормализует, env() — нет → 401 при «верном» токене; маршруты
+  # сравнивают после trim — A.1-пента этого наряда). allowlist_has_token — есть ли имя
+  # в METALOGOS_ENV_ALLOWLIST (пустой/без имени список = deny всех при
+  # выключенном METALOGOS_SERVE_ALLOW_ENV → env() вернёт Err → 503).
+  case "${METALOGOS_ENV_ALLOWLIST:-}" in
+    *ACC_INTERNAL_TOKEN*) al=yes ;;
+    *) al=no ;;
+  esac
+  echo "bootstrap: duty=${d} deadlines=${l} secretary=${s} token_len=${#ACC_INTERNAL_TOKEN} allowlist_has_token=${al}"
 else
   echo "bootstrap: skipped (ACC_INTERNAL_TOKEN не задан)"
 fi

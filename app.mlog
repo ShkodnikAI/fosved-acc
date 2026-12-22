@@ -74,12 +74,22 @@ mlogserver {
   route "/internal/ledger/verify" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер/пента (аудит 25.11, проба 17 на 0.42.0): env() вне
+    // allowlist и при незаданной переменной даёт Err — to_string(Err) ==
+    // "()", НЕ "" (проба: gated=[()] unset=[()]); прежняя проверка
+    // expected == "" пропускала маркер → сравнение с Err всегда мимо →
+    // 401 там, где честный ответ — 503 «не настроено». Сравнение — после
+    // trim обеих сторон: хвостовой пробел/перевод строки в значении
+    // переменной (Render) нормализуется в заголовке (HTTP OWS), но не в
+    // env() (проба: raw-сравнение "tok \n" vs "tok" = false → 401 при
+    // верном токене; trim-сравнение = true).
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -96,12 +106,22 @@ mlogserver {
   route "/internal/duty/bootstrap" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер/пента (аудит 25.11, проба 17 на 0.42.0): env() вне
+    // allowlist и при незаданной переменной даёт Err — to_string(Err) ==
+    // "()", НЕ "" (проба: gated=[()] unset=[()]); прежняя проверка
+    // expected == "" пропускала маркер → сравнение с Err всегда мимо →
+    // 401 там, где честный ответ — 503 «не настроено». Сравнение — после
+    // trim обеих сторон: хвостовой пробел/перевод строки в значении
+    // переменной (Render) нормализуется в заголовке (HTTP OWS), но не в
+    // env() (проба: raw-сравнение "tok \n" vs "tok" = false → 401 при
+    // верном токене; trim-сравнение = true).
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -115,12 +135,22 @@ mlogserver {
   route "/internal/deadlines/bootstrap" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер/пента (аудит 25.11, проба 17 на 0.42.0): env() вне
+    // allowlist и при незаданной переменной даёт Err — to_string(Err) ==
+    // "()", НЕ "" (проба: gated=[()] unset=[()]); прежняя проверка
+    // expected == "" пропускала маркер → сравнение с Err всегда мимо →
+    // 401 там, где честный ответ — 503 «не настроено». Сравнение — после
+    // trim обеих сторон: хвостовой пробел/перевод строки в значении
+    // переменной (Render) нормализуется в заголовке (HTTP OWS), но не в
+    // env() (проба: raw-сравнение "tok \n" vs "tok" = false → 401 при
+    // верном токене; trim-сравнение = true).
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -141,12 +171,22 @@ mlogserver {
   route "/internal/secretary/bootstrap" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер/пента (аудит 25.11, проба 17 на 0.42.0): env() вне
+    // allowlist и при незаданной переменной даёт Err — to_string(Err) ==
+    // "()", НЕ "" (проба: gated=[()] unset=[()]); прежняя проверка
+    // expected == "" пропускала маркер → сравнение с Err всегда мимо →
+    // 401 там, где честный ответ — 503 «не настроено». Сравнение — после
+    // trim обеих сторон: хвостовой пробел/перевод строки в значении
+    // переменной (Render) нормализуется в заголовке (HTTP OWS), но не в
+    // env() (проба: raw-сравнение "tok \n" vs "tok" = false → 401 при
+    // верном токене; trim-сравнение = true).
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }

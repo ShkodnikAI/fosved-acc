@@ -156,4 +156,47 @@ if [[ "$r16" == *"h_ok=match"* && "$r16" == *"h_bad=mismatch"* && "$r16" == *"q_
   row "#54 A.1-бис header-token" PASS "request_header(X-Internal-Token) в 0.39.0 читается: спецсимвольный токен (+/=&%#) заголовком → match; неверный → mismatch; тот же токен в query (?token=…) → mismatch — символы искажаются разбором query, причина 401 прода подтверждена"
 else row "#54 A.1-бис header-token" FAIL "$r16"; fi
 
+# 17 — #54 A.1-кватер/пента (аудит 25.11): форма env() в serve и
+#     trim-сравнение bootstrap-токена. Четыре подъёма /echo+/raw:
+#     a) SERVE_ALLOW_ENV=1 + значение с хвостовыми « \n»: /echo (trim) →
+#        match, /raw → raw-mismatch — 401 при верном токене объясняется
+#        хвостовым пробелом, чинится trim;
+#     b) SERVE_ALLOW_ENV=1, переменная не задана → 503 (unset Err → "()");
+#     c) имя ВНЕ allowlist, без SERVE_ALLOW_ENV → 503 (gated Err → "()");
+#     d) имя В allowlist, без SERVE_ALLOW_ENV, чистое значение → match
+#        (регрессия allowlist-формы после перехода на try+trim).
+#     Токен — printf-окталь (гигиена gitleaks, значение тестовое).
+serve17() { # $1 = ws|unset|gated|allow
+  local mode="$1" tok extra=()
+  tok="$(printf '\164\157\153\61\67')"
+  case "$mode" in
+    ws)    extra=(METALOGOS_SERVE_ALLOW_ENV=1 ACC_PROBE_TOKEN="$(printf '\164\157\153\61\67\40\12')") ;;
+    unset) extra=(METALOGOS_SERVE_ALLOW_ENV=1) ;;
+    gated) extra=(METALOGOS_ENV_ALLOWLIST=OTHER_NAME ACC_PROBE_TOKEN="$tok") ;;
+    allow) extra=(METALOGOS_ENV_ALLOWLIST=ACC_PROBE_TOKEN ACC_PROBE_TOKEN="$tok") ;;
+  esac
+  (cd "$WORK" && exec env -i PATH="$PATH" HOME="$WORK" "${extra[@]}" \
+    "$MLOG" serve "$HERE/17-env-form.mlog" >"$WORK/serve17.log" 2>&1) &
+  local pid=$! r="" e raw
+  for _ in $(seq 1 60); do
+    r=$(curl -s -m 2 "http://127.0.0.1:18117/echo" 2>/dev/null)
+    [ -n "$r" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  e=$(curl -s -H "X-Internal-Token: $tok" "http://127.0.0.1:18117/echo")
+  raw=$(curl -s -H "X-Internal-Token: $tok" "http://127.0.0.1:18117/raw")
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  for _ in $(seq 1 20); do curl -s -o /dev/null -m 1 "http://127.0.0.1:18117/echo" 2>/dev/null || break; sleep 0.5; done
+  printf 'echo=%s raw=%s' "$e" "$raw"
+}
+r17ws=$(serve17 ws); r17unset=$(serve17 unset); r17gated=$(serve17 gated); r17allow=$(serve17 allow)
+# respond("503 not-configured") отдаёт телом «not-configured» (префикс
+# статуса парсится), поэтому ветки unset/gated проверяются по нему.
+if [[ "$r17ws" == *"echo=match"* && "$r17ws" == *"raw=raw-mismatch"* \
+   && "$r17unset" == *"echo=not-configured"* && "$r17gated" == *"echo=not-configured"* \
+   && "$r17allow" == *"echo=match"* ]]; then
+  row "#54 A.1-кватер/пента env-form" PASS "env() вне allowlist и при незаданной переменной → Err, to_string == \"()\" (маршрут обязан отвечать 503 «не настроено», прежняя проверка == \"\" давала 401); значение с хвостовыми « \\n»: raw-сравнение mismatch, trim-сравнение match — 401 прода объясняется хвостовым пробелом в Render, чинится trim обеих сторон; allowlist-форма зелёная"
+else row "#54 A.1-кватер/пента env-form" FAIL "ws=[$r17ws] unset=[$r17unset] gated=[$r17gated] allow=[$r17allow]"; fi
+
 exit $FAILED
