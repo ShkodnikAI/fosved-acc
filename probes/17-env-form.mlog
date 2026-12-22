@@ -1,0 +1,43 @@
+// #54 A.1-кватер/пента (аудит 25.11) — форма env() в serve и trim-сравнение
+// bootstrap-токена. Зеркало сравнения /internal/* из app.mlog.
+// Факты (разведка на 0.42.0): env() вне allowlist и при незаданной
+// переменной даёт Err — to_string(Err) == "()", НЕ "" (прежде проверяли
+// только expected == "" — маркер проходил насквозь и сравнение всегда
+// было мимо → 401 вместо 503 «не настроено»); значение переменной с
+// хвостовыми пробелом/переводом строки не совпадает с чистым заголовком
+// без trim (raw=false), совпадает после trim (true) — заголовок
+// нормализуется разбором HTTP (OWS), env() — нет.
+// /echo — новая (trim) схема сравнения, /raw — прежняя (без trim):
+// их расхождение на ws-значении и есть доказательство «чинит именно trim».
+// Значения не эгрессят: match/mismatch/503 — вердикты, обе стороны
+// сравнения под redact(…, "hash_only") (рецепт #546).
+mlogserver {
+  port: 18117
+  host: "127.0.0.1"
+  route "/echo" method=GET {
+    let expected = try env("ACC_PROBE_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" then {
+      return respond("503 not-configured")
+    }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
+    if ok == redact(to_string(true), "hash_only") then {
+      return respond("200 match")
+    }
+    return respond("200 mismatch")
+  }
+  route "/raw" method=GET {
+    let expected = try env("ACC_PROBE_TOKEN")
+    let expected_s = to_string(expected)
+    if expected_s == "" then {
+      return respond("503 not-configured")
+    }
+    let got = redact(request_header("X-Internal-Token"), "all")
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
+    if ok == redact(to_string(true), "hash_only") then {
+      return respond("200 raw-match")
+    }
+    return respond("200 raw-mismatch")
+  }
+}
