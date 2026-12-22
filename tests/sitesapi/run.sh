@@ -16,6 +16,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 LOG="$(mktemp /tmp/acc_sitesapi.XXXXXX.log)"
 SECRET="acc-sitesapi-test-secret"
+# наряд #61: сессия Mini App — initData Telegram (подпись ключом бота)
+BOT="acc-sitesapi-test-bot"
+OWNER="111222333"
 
 cd "$ROOT"
 # чистое окружение (тестовая гигиена)
@@ -46,8 +49,9 @@ json.dump(p, open(f"data/sites/{slug}/passport.json", "w"), ensure_ascii=False, 
 PY
 done
 
-METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,ACC_HEARTBEAT_URL,ACC_SESSION_SECRET,ACC_PUBLIC_URL,METALOGOS_HTTP_ALLOW_PRIVATE" \
-ACC_SESSION_SECRET="$SECRET" \
+METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,ACC_HEARTBEAT_URL,TELEGRAM_BOT_TOKEN_ACC,ACC_OWNER_TG_ID,ACC_PUBLIC_URL,METALOGOS_HTTP_ALLOW_PRIVATE" \
+TELEGRAM_BOT_TOKEN_ACC="$BOT" \
+ACC_OWNER_TG_ID="$OWNER" \
 ACC_PUBLIC_URL="https://acc-test.example" \
 METALOGOS_SERVE_ALLOW_EXEC=1 \
 "$ML" serve app.mlog > "$LOG" 2>&1 &
@@ -77,21 +81,23 @@ db { url: "sqlite:data/acc.db" }
 
 pattern Main1(_: String) -> String {
   let _ = st.SiteInit("gsite")
-  let g = st.SiteDb("gsite")
-  let g1 = grant_issue("db:insert:" + g + ".health_checks", 60, "unlimited")
-  let _ = db_execute_with_grant(g1, "INSERT INTO " + g + ".health_checks (ts, url, status, ms, text_ok, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [now() - 60.0, "https://gsite.example/", 200.0, 12.0, 1.0, "ok"])
-  let g2 = grant_issue("db:insert:" + g + ".deadlines", 60, "unlimited")
-  let _ = db_execute_with_grant(g2, "INSERT INTO " + g + ".deadlines (kind, subject, expires, source, checked_ts) VALUES ('domain', 'gsite.example', date('now', '+61 day'), 'rdap', ?1)", [now()])
-  let g3 = grant_issue("db:insert:" + g + ".deadlines", 60, "unlimited")
-  let _ = db_execute_with_grant(g3, "INSERT INTO " + g + ".deadlines (kind, subject, expires, source, checked_ts) VALUES ('cert', 'gsite.example', date('now', '+62 day'), 'rdap', ?1)", [now()])
+  let _ = st.SiteDb("gsite")
+  // SQL литералом (гейт [SQL_DYNAMIC], 0.42.0): SiteDb возвращает
+  // постоянный алиас "site" — имя в SQL константно по построению.
+  let g1 = grant_issue("db:insert:site.health_checks", 60, "unlimited")
+  let _ = db_execute_with_grant(g1, "INSERT INTO site.health_checks (ts, url, status, ms, text_ok, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [now() - 60.0, "https://gsite.example/", 200.0, 12.0, 1.0, "ok"])
+  let g2 = grant_issue("db:insert:site.deadlines", 60, "unlimited")
+  let _ = db_execute_with_grant(g2, "INSERT INTO site.deadlines (kind, subject, expires, source, checked_ts) VALUES ('domain', 'gsite.example', date('now', '+61 day'), 'rdap', ?1)", [now()])
+  let g3 = grant_issue("db:insert:site.deadlines", 60, "unlimited")
+  let _ = db_execute_with_grant(g3, "INSERT INTO site.deadlines (kind, subject, expires, source, checked_ts) VALUES ('cert', 'gsite.example', date('now', '+62 day'), 'rdap', ?1)", [now()])
   let _ = st.SiteInit("rsite")
-  let r = st.SiteDb("rsite")
-  let r1 = grant_issue("db:insert:" + r + ".health_checks", 60, "unlimited")
-  let _ = db_execute_with_grant(r1, "INSERT INTO " + r + ".health_checks (ts, url, status, ms, text_ok, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [now() - 120.0, "https://rsite.example/", 0.0, 8.0, 0.0, "down"])
-  let r2 = grant_issue("db:insert:" + r + ".incidents", 60, "unlimited")
-  let _ = db_execute_with_grant(r2, "INSERT INTO " + r + ".incidents (opened_ts, closed_ts, kind, summary, notified_ts) VALUES (?1, NULL, 'down', 'down / тест', NULL)", [now() - 120.0])
-  let r3 = grant_issue("db:insert:" + r + ".deadlines", 60, "unlimited")
-  let _ = db_execute_with_grant(r3, "INSERT INTO " + r + ".deadlines (kind, subject, expires, source, checked_ts) VALUES ('domain', 'rsite.example', date('now', '+5 day'), 'rdap', ?1)", [now()])
+  let _ = st.SiteDb("rsite")
+  let r1 = grant_issue("db:insert:site.health_checks", 60, "unlimited")
+  let _ = db_execute_with_grant(r1, "INSERT INTO site.health_checks (ts, url, status, ms, text_ok, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [now() - 120.0, "https://rsite.example/", 0.0, 8.0, 0.0, "down"])
+  let r2 = grant_issue("db:insert:site.incidents", 60, "unlimited")
+  let _ = db_execute_with_grant(r2, "INSERT INTO site.incidents (opened_ts, closed_ts, kind, summary, notified_ts) VALUES (?1, NULL, 'down', 'down / тест', NULL)", [now() - 120.0])
+  let r3 = grant_issue("db:insert:site.deadlines", 60, "unlimited")
+  let _ = db_execute_with_grant(r3, "INSERT INTO site.deadlines (kind, subject, expires, source, checked_ts) VALUES ('domain', 'rsite.example', date('now', '+5 day'), 'rdap', ?1)", [now()])
   let _ = lg.Journal("rsite", "paused", "фикстура юнита: сайт на паузе")
   return "fixtures ok"
 }
@@ -104,8 +110,9 @@ EOS
 chk "$?" "подготовка фикстур (mlog run)"
 
 # ── юниты (тесты 2-4): цвета совпадают с /status, days 5, пауза
-METALOGOS_ENV_ALLOWLIST="ACC_SESSION_SECRET" \
-ACC_SESSION_SECRET="$SECRET" \
+METALOGOS_ENV_ALLOWLIST="TELEGRAM_BOT_TOKEN_ACC,ACC_OWNER_TG_ID" \
+TELEGRAM_BOT_TOKEN_ACC="$BOT" \
+ACC_OWNER_TG_ID="$OWNER" \
 "$ML" run tests/sitesapi/run.mlog > /tmp/sitesapi-unit.out 2>/tmp/sitesapi-unit.err
 chk "$?" "юниты POLYGON sitesapi 8/8 (цвета/days/пауза)"
 grep -q "POLYGON sitesapi 8/8" /tmp/sitesapi-unit.out
@@ -116,8 +123,18 @@ r1="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/sites" 
 [ "$r1" = "401" ]; chk "$?" "1: /api/sites без сессии → 401"
 
 # ── API с валидной сессией: цвета/paused/days в ответе
-now="$(date +%s)"
-tok="$((now + 900)).$(printf 'acc-app:%s' "$((now + 900))" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"
+# фикстура initData (наряд #61, рецепт openssl): secret = HMAC("WebAppData", bot),
+# hash = HMAC(secret, dcs); dcs = пары кроме hash, отсортированы, "\n"
+mku() {
+  local ad="$1" oid="$2" bt="$3" ue dcs secret hash
+  ue='%7B%22id%22%3A'"$oid"'%2C%22first_name%22%3A%22O%22%7D'
+  dcs="auth_date=$ad
+user=$ue"
+  secret="$(printf '%s' "$bt" | openssl dgst -sha256 -hmac "WebAppData" | awk '{print $NF}')"
+  hash="$(printf '%s' "$dcs" | openssl dgst -sha256 -hmac "$secret" | awk '{print $NF}')"
+  echo "auth_date=$ad&hash=$hash&user=$ue"
+}
+tok="$(mku "$(date +%s)" "$OWNER" "$BOT")"
 body="$(curl -s -H "X-ACC-Session: $tok" "http://127.0.0.1:$PORT/api/sites" || true)"
 echo "api/sites: $body"
 echo "$body" | grep -q '"color":"green"'

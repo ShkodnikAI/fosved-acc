@@ -1,14 +1,15 @@
-// Юниты сессии Mini App (наряд АСС-2.2, A.3 — тест 6 и связка issue→valid).
-// Запуск: tests/miniapp/run.sh (задаёт ACC_SESSION_SECRET для юнитов).
-// Ожидаемо: POLYGON miniapp-session 3/3.
+// Юниты валидации initData Mini App (наряд #61 — тест 6 миниапп-сьюта).
+// Запуск: tests/miniapp/run.sh (задаёт TELEGRAM_BOT_TOKEN_ACC и
+// ACC_OWNER_TG_ID для юнитов). Ожидаемо: POLYGON miniapp-session 6/6.
 //
-//  t1: SessionIssue → SessionValid — связка выдачи и проверки (true);
-//  t6a: sig — hex 64 символа (цифры и hex-буквы, 40+ символов) —
-//       «похожий на токен» — сравнивается ВЕРНО (регресс ловушки
-//       Metalogos-#1317: redact(…, "all") маскирует токен-подобные
-//       значения; SessionValid обязан сравнивать через hash_only);
-//  t6b: тот же токен с изменённым последним символом sig — false
-//       (сравнение реально работает, не всегда-true).
+//  t1: собранный в mlog initData (порядок полей перемешан — сервер
+//      сортирует) → InitDataValid true (связка выдача → проверка;
+//      hmac в mlog == openssl-рецепту наряда — проба #61);
+//  t2: битый hash (последний hex-символ изменён) → false;
+//  t3: чужой id в user (подпись верная) → false;
+//  t4: substring-ловушка id (owner+цифра, подпись верная) → false;
+//  t5: просроченный auth_date (подпись верная) → false;
+//  t6: мусор (нет полей) → false.
 
 import modules/miniapp/session as mini
 
@@ -16,35 +17,64 @@ db { url: "sqlite::memory:" }
 
 pattern Main1(_: String) -> String {
   let REF_TRUE = redact(to_string(true), "hash_only")
+  let bot = "acc-unit-test-bot-token"
+  let owner = "111222333"
+  let now = to_int(now_unix())
+  let now_s = to_string(now)
+  let old_s = to_string(now - 4000)
+  // user-JSON: urlencoded, id — первый ключ, число без кавычек
+  let user_ok = "%7B%22id%22%3A111222333%2C%22first_name%22%3A%22O%22%7D"
+  let user_foreign = "%7B%22id%22%3A999999999%2C%22first_name%22%3A%22X%22%7D"
+  let user_trap = "%7B%22id%22%3A1112223330%2C%22first_name%22%3A%22X%22%7D"
   let mut ok = 0.0
   let mut fail = 0.0
-  // ── t1: связка выдача → проверка ──
-  let tok = mini.SessionIssue()
-  let v1 = mini.SessionValid(tok)
+  // ── t1: валидный (поля перемешаны: user, auth_date, hash) ──
+  let dcs1 = "auth_date=" + now_s + "\nuser=" + user_ok
+  let secret = hmac_sha256("WebAppData", bot)
+  let calc1 = hmac_sha256(secret, dcs1)
+  let data1 = "user=" + user_ok + "&auth_date=" + now_s + "&hash=" + calc1
+  let v1 = mini.InitDataValid(data1)
   let t1 = redact(to_string(v1 == true), "hash_only")
   if t1 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
-  // ── t6a/t6b: токен-подобный sig сравнивается верно ──
-  let parts = split(tok, ".")
-  let exp_s = to_string(get(parts, 0.0))
-  let sig = to_string(get(parts, 1.0))
-  let v6a = mini.SessionValid(exp_s + "." + sig)
-  let t6a = redact(to_string(v6a == true), "hash_only")
-  if t6a == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
-  // подпись с изменённым последним символом (0↔1) — false
-  let n = len(sig)
-  let last = to_string(substring(sig, n - 1.0, n))
-  let mut alt_last = "1"
+  // ── t2: битый hash (последний символ 0↔1) ──
+  let n = len(calc1)
+  let last = to_string(substring(calc1, n - 1.0, n))
+  let mut alt = "1"
   let is_one = redact(to_string(last == "1"), "hash_only")
-  if is_one == REF_TRUE {
-    alt_last = "0"
-  }
-  let sig_bad = substring(sig, 0.0, n - 1.0) + alt_last
-  let v6b = mini.SessionValid(exp_s + "." + sig_bad)
-  let t6b = redact(to_string(v6b == false), "hash_only")
-  if t6b == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  if is_one == REF_TRUE { let alt = "0" }
+  let calc_bad = substring(calc1, 0.0, n - 1.0) + alt
+  let data2 = "auth_date=" + now_s + "&hash=" + calc_bad + "&user=" + user_ok
+  let v2 = mini.InitDataValid(data2)
+  let t2 = redact(to_string(v2 == false), "hash_only")
+  if t2 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  // ── t3: чужой id, подпись верная ──
+  let dcs3 = "auth_date=" + now_s + "\nuser=" + user_foreign
+  let calc3 = hmac_sha256(secret, dcs3)
+  let data3 = "auth_date=" + now_s + "&hash=" + calc3 + "&user=" + user_foreign
+  let v3 = mini.InitDataValid(data3)
+  let t3 = redact(to_string(v3 == false), "hash_only")
+  if t3 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  // ── t4: substring-ловушка id (owner+цифра), подпись верная ──
+  let dcs4 = "auth_date=" + now_s + "\nuser=" + user_trap
+  let calc4 = hmac_sha256(secret, dcs4)
+  let data4 = "auth_date=" + now_s + "&hash=" + calc4 + "&user=" + user_trap
+  let v4 = mini.InitDataValid(data4)
+  let t4 = redact(to_string(v4 == false), "hash_only")
+  if t4 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  // ── t5: просроченный auth_date (4000 с), подпись верная ──
+  let dcs5 = "auth_date=" + old_s + "\nuser=" + user_ok
+  let calc5 = hmac_sha256(secret, dcs5)
+  let data5 = "auth_date=" + old_s + "&hash=" + calc5 + "&user=" + user_ok
+  let v5 = mini.InitDataValid(data5)
+  let t5 = redact(to_string(v5 == false), "hash_only")
+  if t5 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  // ── t6: мусор (полей нет) ──
+  let v6 = mini.InitDataValid("garbage-no-fields")
+  let t6 = redact(to_string(v6 == false), "hash_only")
+  if t6 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
   let mut verdict = "POLYGON miniapp-session FAIL (OK=" + to_string(ok) + " FAIL=" + to_string(fail) + ")"
   if redact(to_string(fail == 0.0), "hash_only") == REF_TRUE {
-    verdict = "POLYGON miniapp-session 3/3"
+    verdict = "POLYGON miniapp-session 6/6"
   }
   return verdict
 }

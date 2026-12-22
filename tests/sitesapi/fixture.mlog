@@ -6,6 +6,8 @@ db { url: "sqlite:data/acc.db" }
 pattern Main1(_: String) -> String {
   let _ = st.SiteInit("gsite")
   let _ = st.SiteDb("gsite")
+  // SQL литералом (гейт [SQL_DYNAMIC], 0.42.0): SiteDb возвращает
+  // постоянный алиас "site" — имя в SQL константно по построению.
   let g1 = grant_issue("db:insert:site.health_checks", 60, "unlimited")
   let _ = db_execute_with_grant(g1, "INSERT INTO site.health_checks (ts, url, status, ms, text_ok, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [now() - 60.0, "https://gsite.example/", 200.0, 12.0, 1.0, "ok"])
   let g2 = grant_issue("db:insert:site.deadlines", 60, "unlimited")

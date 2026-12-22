@@ -57,9 +57,10 @@ MOCK=$!
 
 # №259 (переход v0.40.1, 26.11): env() в телах маршрутов serve — явный ключ
 # METALOGOS_SERVE_ALLOW_ENV=1 (имена скоупит METALOGOS_ENV_ALLOWLIST ниже).
-METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,ACC_SESSION_SECRET,ACC_PUBLIC_URL,ACC_GITHUB_TOKEN,ACC_GITHUB_API_BASE,METALOGOS_HTTP_ALLOW_PRIVATE" \
+METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,TELEGRAM_BOT_TOKEN_ACC,ACC_OWNER_TG_ID,ACC_PUBLIC_URL,ACC_GITHUB_TOKEN,ACC_GITHUB_API_BASE,METALOGOS_HTTP_ALLOW_PRIVATE" \
 METALOGOS_HTTP_ALLOW_PRIVATE=1 \
-ACC_SESSION_SECRET="acc-reg-test-secret" \
+TELEGRAM_BOT_TOKEN_ACC="acc-reg-test-bot" \
+ACC_OWNER_TG_ID="111222333" \
 ACC_PUBLIC_URL="https://acc-test.example" \
 ACC_GITHUB_TOKEN="$TOKEN" \
 ACC_GITHUB_API_BASE="http://127.0.0.1:$MOCKPORT" \
@@ -84,7 +85,18 @@ done
 [ "$up" = "1" ] || { echo "REGISTRYAPI FAIL: сервер не поднялся"; tail -10 "$LOG"; exit 1; }
 
 now="$(date +%s)"
-TOK="$((now + 900)).$(printf 'acc-app:%s' "$((now + 900))" | openssl dgst -sha256 -hmac "acc-reg-test-secret" | awk '{print $NF}')"
+# фикстура initData (наряд #61, рецепт openssl): secret = HMAC("WebAppData", bot),
+# hash = HMAC(secret, dcs); dcs = пары кроме hash, отсортированы, склеены "\n"
+mku() {
+  local ad="$1" oid="$2" bt="$3" ue dcs secret hash
+  ue='%7B%22id%22%3A'"$oid"'%2C%22first_name%22%3A%22O%22%7D'
+  dcs="auth_date=$ad
+user=$ue"
+  secret="$(printf '%s' "$bt" | openssl dgst -sha256 -hmac "WebAppData" | awk '{print $NF}')"
+  hash="$(printf '%s' "$dcs" | openssl dgst -sha256 -hmac "$secret" | awk '{print $NF}')"
+  echo "auth_date=$ad&hash=$hash&user=$ue"
+}
+TOK="$(mku "$now" "111222333" "acc-reg-test-bot")"
 
 ok=0; fail=0
 chk() { if [ "$1" = "0" ]; then ok=$((ok+1)); else fail=$((fail+1)); echo "FAIL: $2"; fi }
@@ -163,9 +175,10 @@ chk "$?" "3: порядок/содержимое вызовов мока"
 # ── тест 4: пустой ACC_GITHUB_TOKEN → понятная ошибка, мок не вызван
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null || true
 n_before="$(calls)"
-METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,ACC_SESSION_SECRET,ACC_PUBLIC_URL,ACC_GITHUB_API_BASE,METALOGOS_HTTP_ALLOW_PRIVATE" \
+METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,TELEGRAM_BOT_TOKEN_ACC,ACC_OWNER_TG_ID,ACC_PUBLIC_URL,ACC_GITHUB_API_BASE,METALOGOS_HTTP_ALLOW_PRIVATE" \
 METALOGOS_HTTP_ALLOW_PRIVATE=1 \
-ACC_SESSION_SECRET="acc-reg-test-secret" \
+TELEGRAM_BOT_TOKEN_ACC="acc-reg-test-bot" \
+ACC_OWNER_TG_ID="111222333" \
 ACC_PUBLIC_URL="https://acc-test.example" \
 ACC_GITHUB_API_BASE="http://127.0.0.1:$MOCKPORT" \
 METALOGOS_SERVE_ALLOW_EXEC=1 \

@@ -48,21 +48,25 @@ import modules/miniapp/session as mini
 import modules/intake/recon as intake
 
 pattern SecSendAppButton() -> String {
-  // /app (наряд АСС-2.2, A.1): кнопка web_app с подписанной ссылкой на
-  // Mini App. ТОЛЬКО владелец (вызов из SecWebhook после owner-гварда).
-  // URL: ACC_PUBLIC_URL + "/app#s=<токен>" — токен в #-части, в логи
-  // сервера не уходит. Fail-closed: пустой ACC_SESSION_SECRET или
-  // ACC_PUBLIC_URL → «не настроено», без кнопки и без открытого доступа.
-  // Сравнений по секретам нет — токен не сравнивается, только выдаётся.
-  // В моке (полигон) — запись в mock_sends БЕЗ токена (секрет-подобные
-  // строки не гуляют по журналам; токен проверяется юнитом SessionValid).
+  // /app (наряд #61 — редизайн выдачи токена): кнопка web_app БЕЗ токена
+  // в URL — Telegram сам прикладывает #tgWebAppData=… при открытии по
+  // кнопке, сервер валидирует подпись ключом бота (mini.InitDataValid).
+  // ТОЛЬКО владелец (вызов из SecWebhook после owner-гварда).
+  // Fail-closed: пустой TELEGRAM_BOT_TOKEN_ACC или ACC_PUBLIC_URL →
+  // «не настроено», без кнопки и без открытого доступа. Секрет
+  // (ACC_SESSION_SECRET) из кнопки ушёл вместе со схемой подписанной
+  // ссылки (ссылка была мертва с 26.11: мост redact(url, "all") метил
+  // URL public, но энтропийная сеть №952 маскировала hmac-часть токена).
+  // Сравнений по секретам нет — URL публичен и статичен.
+  // В моке (полигон) — запись в mock_sends (секрет-подобных строк
+  // больше не гуляет по журналам вовсе).
   let REF_TRUE = redact(to_string(true), "hash_only")
   // Err (имя вне allowlist в serve) — тоже «не настроено», fail-closed
-  let secret = try env_or("ACC_SESSION_SECRET", "")
-  let secret_s = to_string(secret)
-  let sec_empty = redact(to_string(secret_s == "()" or secret_s == ""), "hash_only")
-  if sec_empty == REF_TRUE {
-    return "Mini App не настроено (ACC_SESSION_SECRET не задан) — см. docs/runbook/deploy.md, шаг 2."
+  let bot = try env_or("TELEGRAM_BOT_TOKEN_ACC", "")
+  let bot_s = to_string(bot)
+  let bot_empty = redact(to_string(bot_s == "()" or bot_s == ""), "hash_only")
+  if bot_empty == REF_TRUE {
+    return "Mini App не настроено (TELEGRAM_BOT_TOKEN_ACC не задан) — см. docs/runbook/deploy.md, шаг 2."
   }
   let base = try env_or("ACC_PUBLIC_URL", "")
   let base_s = to_string(base)
@@ -70,21 +74,21 @@ pattern SecSendAppButton() -> String {
   if base_empty == REF_TRUE {
     return "Mini App не настроено (ACC_PUBLIC_URL не задан) — см. docs/runbook/deploy.md, шаг 2."
   }
-  let tok = mini.SessionIssue()
-  let url = base_s + "/app#s=" + tok
+  let url = base_s + "/app"
   let mock = redact(to_string(kv_get("acc_mock_send") == "1"), "hash_only")
   if mock == REF_TRUE {
-    // мок полигона: факт отправки кнопки, токен в журнал не пишем
+    // мок полигона: факт отправки кнопки
     let gi = grant_issue("db:insert:mock_sends", 60, "unlimited")
     let _ = db_execute_with_grant(gi, "INSERT INTO mock_sends (ts, text) VALUES (?1, ?2)", [now(), "[app-button] sent"])
     return "ok"
   }
   // прод: кнопка web_app (reply_markup), opts bot: "acc" — как в SecSend.
-  // №952 (переход v0.40.1, 25.11): оба приват-аргумента уходят владельцу
-  // СОЗНАТЕЛЬНО (chat_id из env; URL одноразовой сессии — выдача только
-  // владельцу, гвард в SecWebhook). Мост redact(…, "all") по таблице
-  // ADR-0154 §10: значение не искажается, egress виден в audit-логе.
-  let r = try send_message(redact(env_or("ACC_OWNER_TG_ID", ""), "all"), "Вход в АСС (ссылка на 30 минут):", {inline_keyboard: [[{text: "Открыть АСС", web_app: {url: redact(url, "all")}}]]}, {bot: "acc"})
+  // №952 закрыт редизайном: секрет не эгрессит, URL публичен и
+  // статичен (низкая энтропия — мост не искажает значение); chat_id
+  // владельца — мост redact(…, "all") по таблице ADR-0154 §10 (egress
+  // виден в audit-логе). Свежесть сессии — в initData (Telegram
+  // переподписывает при каждом открытии), не в ссылке.
+  let r = try send_message(redact(env_or("ACC_OWNER_TG_ID", ""), "all"), "Вход в АСС:", {inline_keyboard: [[{text: "Открыть АСС", web_app: {url: redact(url, "all")}}]]}, {bot: "acc"})
   let NONE = redact("()", "hash_only")
   let is_err = redact(to_string(r), "hash_only")
   if is_err == NONE {
@@ -122,7 +126,7 @@ pattern SecReply(text: String) -> String {
 }
 
 pattern SecHelp() -> String {
-  return "Команды АСС:\n/status — состояние сайтов\n/site <slug> — детали сайта\n/pause <slug> — пауза событий сайта\n/resume <slug> — снять паузу\n/lockdown — глобальный флаг тревоги\n/unlock — снять lockdown\n/app — вход в Mini App (кнопка, ссылка на 30 минут)\n/cost — на этапе 1 нет\n/report — на этапе 1 нет"
+  return "Команды АСС:\n/status — состояние сайтов\n/site <slug> — детали сайта\n/pause <slug> — пауза событий сайта\n/resume <slug> — снять паузу\n/lockdown — глобальный флаг тревоги\n/unlock — снять lockdown\n/app — вход в Mini App (кнопка, открывается в Telegram)\n/cost — на этапе 1 нет\n/report — на этапе 1 нет"
 }
 
 pattern SecIsPaused(slug: String) -> String {

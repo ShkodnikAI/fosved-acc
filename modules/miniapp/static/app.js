@@ -1,7 +1,12 @@
-// АСС Mini App — каркас + вкладка «Сайты» (наряды АСС-2.2, АСС-2.3).
-// Без внешних ресурсов. Токен: из location.hash (#s=…), hash стирается
-// сразу (history.replaceState), уходит заголовком X-ACC-Session на все
+// АСС Mini App — каркас + вкладка «Сайты» (наряды АСС-2.2, АСС-2.3;
+// выдача креденшела — наряд #61). Без внешних ресурсов. Креденшел:
+// initData из location.hash (параметр tgWebAppData=… — Telegram
+// прикладывает его сам при открытии по кнопке web_app; прежняя схема
+// #s=<токен> удалена — секрет больше не эгрессит), hash стирается сразу
+// (history.replaceState), initData уходит заголовком X-ACC-Session на все
 // /api/*. Не хранится в localStorage и cookie — живёт в памяти страницы.
+// Открытие в браузере без Telegram → нет initData → «не авторизован»
+// (честно строже прежней схемы с токен-ссылкой).
 //
 // Рендер-функции (ACC.*) — чистые: строка → строка HTML, тестируются
 // в node без DOM (tests/sitesapi/dom_test.js). Инициализация — при
@@ -637,12 +642,22 @@ if (typeof document !== "undefined") {
       });
     });
 
-    // токен из hash, hash стираем; проверка сессии
-    var m = /^#s=(.+)$/.exec(window.location.hash);
+    // initData из hash (tgWebAppData=…, остальное — параметры платформы),
+    // hash стираем; значение параметра url-кодировано — декодируем один
+    // раз; проверка сессии сервером (подпись ключом бота, #61)
+    var initData = "";
+    var h = window.location.hash || "";
+    if (h.charAt(0) === "#") { h = h.slice(1); }
+    var hparts = h.split("&");
+    for (var hi = 0; hi < hparts.length; hi++) {
+      if (hparts[hi].indexOf("tgWebAppData=") === 0) {
+        initData = decodeURIComponent(hparts[hi].slice("tgWebAppData=".length));
+      }
+    }
     window.history.replaceState(null, "", window.location.pathname);
-    token = m ? m[1] : "";
+    token = initData;
     if (!token) {
-      show("Откройте АСС по ссылке от бота (/app)", true);
+      show("Откройте АСС кнопкой из Telegram (/app)", true);
       return;
     }
     api("/api/whoami", function (status, j) {

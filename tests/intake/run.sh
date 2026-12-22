@@ -36,8 +36,9 @@ python3 tests/intake/fake_intake_site.py > /tmp/acc_intake_fake.log 2>&1 &
 FAKE=$!
 
 # ── юниты (тесты 1–2, 4–5, run-режим)
-METALOGOS_ENV_ALLOWLIST="ACC_SESSION_SECRET" \
-ACC_SESSION_SECRET="acc-intake-sess" \
+METALOGOS_ENV_ALLOWLIST="TELEGRAM_BOT_TOKEN_ACC,ACC_OWNER_TG_ID" \
+TELEGRAM_BOT_TOKEN_ACC="acc-intake-sess" \
+ACC_OWNER_TG_ID="111222333" \
 METALOGOS_ALLOW_EXEC=1 \
 METALOGOS_HTTP_ALLOW_PRIVATE=1 \
 "$ML" run tests/intake/run.mlog > /tmp/intake-unit.out 2>/tmp/intake-unit.err
@@ -61,8 +62,8 @@ cat /tmp/intake-deny.out || true
 grep -q "POLYGON intake-deny 2/2" /tmp/intake-deny.out
 chk "$?" "deny-ветка: истёкшее tmp-разрешение → отказ (тест 3)"
 
-METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,ACC_SESSION_SECRET,ACC_PUBLIC_URL,ACC_TELEGRAM_WEBHOOK_SECRET,ACC_OWNER_TG_ID,METALOGOS_HTTP_ALLOW_PRIVATE" \
-ACC_SESSION_SECRET="acc-intake-sess" \
+METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,TELEGRAM_BOT_TOKEN_ACC,ACC_PUBLIC_URL,ACC_TELEGRAM_WEBHOOK_SECRET,ACC_OWNER_TG_ID,METALOGOS_HTTP_ALLOW_PRIVATE" \
+TELEGRAM_BOT_TOKEN_ACC="acc-intake-sess" \
 ACC_PUBLIC_URL="https://acc-test.example" \
 ACC_TELEGRAM_WEBHOOK_SECRET="$SECRET" \
 ACC_OWNER_TG_ID="$OWNER_TG" \

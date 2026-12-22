@@ -163,12 +163,13 @@ for _ in $(seq 1 80); do
 done
 [ "$up" = "1" ] || { echo "INTAKEAPI FAIL: мок не поднялся"; tail -5 "$FAKELOG"; exit 1; }
 
-METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,ACC_SESSION_SECRET,ACC_PUBLIC_URL,ACC_GITHUB_TOKEN,ACC_GITHUB_API_BASE,METALOGOS_HTTP_ALLOW_PRIVATE" \
+METALOGOS_ENV_ALLOWLIST="ACC_INTERNAL_TOKEN,TELEGRAM_BOT_TOKEN_ACC,ACC_OWNER_TG_ID,ACC_PUBLIC_URL,ACC_GITHUB_TOKEN,ACC_GITHUB_API_BASE,METALOGOS_HTTP_ALLOW_PRIVATE" \
 METALOGOS_HTTP_ALLOW_PRIVATE=1 \
 METALOGOS_ALLOW_EXEC=1 \
 METALOGOS_SERVE_ALLOW_EXEC=1 \
 METALOGOS_SERVE_BACKEND=interpreter \
-ACC_SESSION_SECRET="$SECRET" \
+TELEGRAM_BOT_TOKEN_ACC="acc-intakeapi-bot" \
+ACC_OWNER_TG_ID="111222333" \
 ACC_PUBLIC_URL="https://acc-test.example" \
 ACC_GITHUB_TOKEN="$TOKEN" \
 ACC_GITHUB_API_BASE="http://127.0.0.1:$MOCKPORT" \
@@ -183,7 +184,19 @@ done
 [ "$up" = "1" ] || { echo "INTAKEAPI FAIL: сервер не поднялся"; tail -10 "$LOG"; exit 1; }
 
 now="$(date +%s)"
-TOK="$((now + 900)).$(printf 'acc-app:%s' "$((now + 900))" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"
+# фикстура initData (наряд #61, рецепт openssl): secret = HMAC("WebAppData", bot),
+# hash = HMAC(secret, dcs); dcs = пары кроме hash, отсортированы, склеены "\n"
+# (backend interpreter — InitDataValid верна в обоих бэкендах, проба #61)
+mku() {
+  local ad="$1" oid="$2" bt="$3" ue dcs secret hash
+  ue='%7B%22id%22%3A'"$oid"'%2C%22first_name%22%3A%22O%22%7D'
+  dcs="auth_date=$ad
+user=$ue"
+  secret="$(printf '%s' "$bt" | openssl dgst -sha256 -hmac "WebAppData" | awk '{print $NF}')"
+  hash="$(printf '%s' "$dcs" | openssl dgst -sha256 -hmac "$secret" | awk '{print $NF}')"
+  echo "auth_date=$ad&hash=$hash&user=$ue"
+}
+TOK="$(mku "$now" "111222333" "acc-intakeapi-bot")"
 
 calls() { wc -l < "$MOCKLOG" | tr -d ' '; }
 
