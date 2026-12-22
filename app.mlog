@@ -74,12 +74,24 @@ mlogserver {
   route "/internal/ledger/verify" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер (аудит 25.11, проба 17 на 0.42.0): env() имени вне
+    // METALOGOS_ENV_ALLOWLIST в serve — это Err [ENV_NOT_PERMITTED], а не
+    // пустая строка и не маркер-строка; без try маршрут падал 500 и случай
+    // «не настроено» был неразличим в логе. try → "()" → честный 503.
+    let raw = try env("ACC_INTERNAL_TOKEN")
+    let raw_s = to_string(raw)
+    // #54 A.1-пента (аудит 25.11, проба 17): значение в окружении может
+    // нести хвостовые пробелы/перевод строки (Render), а HTTP-слой обрезает
+    // значение заголовка — сравнение без trim давало 401 при верном токене
+    // (проба 17: env len=5 «tok \n» против header len=3 «tok»). trim с
+    // ОБЕИХ сторон; пустой/пробельный токен после trim — 503, не 401.
+    let tok = trim(raw_s)
+    let no_tok = redact(to_string(raw_s == "()" or tok == ""), "hash_only")
+    if no_tok == REF_TRUE then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = redact(trim(to_string(request_header("X-Internal-Token"))), "all")
+    let ok = redact(to_string(redact(got, "hash_only") == redact(tok, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -96,12 +108,24 @@ mlogserver {
   route "/internal/duty/bootstrap" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер (аудит 25.11, проба 17 на 0.42.0): env() имени вне
+    // METALOGOS_ENV_ALLOWLIST в serve — это Err [ENV_NOT_PERMITTED], а не
+    // пустая строка и не маркер-строка; без try маршрут падал 500 и случай
+    // «не настроено» был неразличим в логе. try → "()" → честный 503.
+    let raw = try env("ACC_INTERNAL_TOKEN")
+    let raw_s = to_string(raw)
+    // #54 A.1-пента (аудит 25.11, проба 17): значение в окружении может
+    // нести хвостовые пробелы/перевод строки (Render), а HTTP-слой обрезает
+    // значение заголовка — сравнение без trim давало 401 при верном токене
+    // (проба 17: env len=5 «tok \n» против header len=3 «tok»). trim с
+    // ОБЕИХ сторон; пустой/пробельный токен после trim — 503, не 401.
+    let tok = trim(raw_s)
+    let no_tok = redact(to_string(raw_s == "()" or tok == ""), "hash_only")
+    if no_tok == REF_TRUE then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = redact(trim(to_string(request_header("X-Internal-Token"))), "all")
+    let ok = redact(to_string(redact(got, "hash_only") == redact(tok, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -115,12 +139,24 @@ mlogserver {
   route "/internal/deadlines/bootstrap" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер (аудит 25.11, проба 17 на 0.42.0): env() имени вне
+    // METALOGOS_ENV_ALLOWLIST в serve — это Err [ENV_NOT_PERMITTED], а не
+    // пустая строка и не маркер-строка; без try маршрут падал 500 и случай
+    // «не настроено» был неразличим в логе. try → "()" → честный 503.
+    let raw = try env("ACC_INTERNAL_TOKEN")
+    let raw_s = to_string(raw)
+    // #54 A.1-пента (аудит 25.11, проба 17): значение в окружении может
+    // нести хвостовые пробелы/перевод строки (Render), а HTTP-слой обрезает
+    // значение заголовка — сравнение без trim давало 401 при верном токене
+    // (проба 17: env len=5 «tok \n» против header len=3 «tok»). trim с
+    // ОБЕИХ сторон; пустой/пробельный токен после trim — 503, не 401.
+    let tok = trim(raw_s)
+    let no_tok = redact(to_string(raw_s == "()" or tok == ""), "hash_only")
+    if no_tok == REF_TRUE then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = redact(trim(to_string(request_header("X-Internal-Token"))), "all")
+    let ok = redact(to_string(redact(got, "hash_only") == redact(tok, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
@@ -141,12 +177,24 @@ mlogserver {
   route "/internal/secretary/bootstrap" method=GET {
     let REF_TRUE = redact(to_string(true), "hash_only")
     let REF_FALSE = redact(to_string(false), "hash_only")
-    let expected = env("ACC_INTERNAL_TOKEN")
-    if expected == "" then {
+    // #54 A.1-кватер (аудит 25.11, проба 17 на 0.42.0): env() имени вне
+    // METALOGOS_ENV_ALLOWLIST в serve — это Err [ENV_NOT_PERMITTED], а не
+    // пустая строка и не маркер-строка; без try маршрут падал 500 и случай
+    // «не настроено» был неразличим в логе. try → "()" → честный 503.
+    let raw = try env("ACC_INTERNAL_TOKEN")
+    let raw_s = to_string(raw)
+    // #54 A.1-пента (аудит 25.11, проба 17): значение в окружении может
+    // нести хвостовые пробелы/перевод строки (Render), а HTTP-слой обрезает
+    // значение заголовка — сравнение без trim давало 401 при верном токене
+    // (проба 17: env len=5 «tok \n» против header len=3 «tok»). trim с
+    // ОБЕИХ сторон; пустой/пробельный токен после trim — 503, не 401.
+    let tok = trim(raw_s)
+    let no_tok = redact(to_string(raw_s == "()" or tok == ""), "hash_only")
+    if no_tok == REF_TRUE then {
       return respond("503 " + json_encode({error: "internal token not configured"}))
     }
-    let got = redact(request_header("X-Internal-Token"), "all")
-    let ok = redact(to_string(redact(got, "hash_only") == redact(expected, "hash_only")), "hash_only")
+    let got = redact(trim(to_string(request_header("X-Internal-Token"))), "all")
+    let ok = redact(to_string(redact(got, "hash_only") == redact(tok, "hash_only")), "hash_only")
     if ok == REF_FALSE then {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }

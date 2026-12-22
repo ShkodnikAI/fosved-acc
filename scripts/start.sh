@@ -69,7 +69,19 @@ if [ -n "${ACC_INTERNAL_TOKEN:-}" ]; then
   d=$(curl -s -o /dev/null -w '%{http_code}' --max-time 180 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/duty/bootstrap")
   l=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/deadlines/bootstrap")
   s=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/secretary/bootstrap")
-  echo "bootstrap: duty=${d} deadlines=${l} secretary=${s}"
+  # #54 A.1-кватер/пента (аудит 25.11): диагностика в строке bootstrap —
+  # token_len (длина значения КАК ЕСТЬ: хвостовые пробелы/перевод строки
+  # видны по длине — HTTP обрезает значение заголовка, env() хранит как
+  # есть, проба 17) и allowlist_has_token (имя в METALOGOS_ENV_ALLOWLIST:
+  # нет — маршруты честно отвечают 503 «не настроено»). Значения не
+  # печатаются — только длина и факт.
+  tl=$(printf '%s' "${ACC_INTERNAL_TOKEN}" | wc -c | tr -d ' ')
+  if printf '%s' "${METALOGOS_ENV_ALLOWLIST:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx "ACC_INTERNAL_TOKEN"; then
+    ah=yes
+  else
+    ah=no
+  fi
+  echo "bootstrap: duty=${d} deadlines=${l} secretary=${s} token_len=${tl} allowlist_has_token=${ah}"
 else
   echo "bootstrap: skipped (ACC_INTERNAL_TOKEN не задан)"
 fi

@@ -135,6 +135,11 @@ jobs:
       # 0 dispatch error после bootstrap, побочные эффекты. До 8 мин.
       - name: "Cron→паттерн: firing×4, 0 dispatch error (#54 C.1)"
         run: bash tests/serve/cron_dispatch.sh mlog
+      # #54 A.1-кватер/пента (аудит 25.11): гвард ACC_INTERNAL_TOKEN —
+      # env с хвостом « \n» против чистого заголовка → 200 (trim),
+      # пробельно-пустой токен → 503, имя вне allowlist → 503 (не 500).
+      - name: "Гвард ACC_INTERNAL_TOKEN: trim + not-configured различим (#54 A.1-кватер/пента)"
+        run: bash tests/serve/token_serve.sh mlog
       - name: "VM: Metalogos-#1430 (ожидаемо красный — сигнал к возврату на VM, ADR-0003)"
         continue-on-error: true
         run: |
@@ -244,15 +249,16 @@ jobs:
           # маршруты, когда serve уже поднялся; duty при сбое сайта ждёт
           # 60 с подтверждения) — ждём её до ~180 с.
           for i in $(seq 1 90); do
-            docker logs acc 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' && break
+            docker logs acc 2>&1 | grep -Eq '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9]+ allowlist_has_token=yes$' && break
             sleep 2
           done
           docker logs acc > acc-run1.log 2>&1
           tail -20 acc-run1.log
           # Проверка 1: строка сида в логе старта.
           grep -q '^seed: sites=1 registry=3 static=3$' acc-run1.log
-          # Проверка D.2.1: все три расписания зарегистрированы на старте.
-          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' acc-run1.log
+          # Проверка D.2.1: все три расписания зарегистрированы на старте
+          # (#54 A.1-кватер/пента: + token_len/allowlist_has_token).
+          grep -Eq '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9]+ allowlist_has_token=yes$' acc-run1.log
           # Проверка 2: паспорт сайта оказался на диске.
           docker exec acc test -f /app/data/sites/tega/passport.json
           # Проверка 4: /health → ok.
@@ -274,13 +280,13 @@ jobs:
             sleep 1
           done
           for i in $(seq 1 90); do
-            docker logs acc2 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' && break
+            docker logs acc2 2>&1 | grep -Eq '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9]+ allowlist_has_token=yes$' && break
             sleep 2
           done
           docker logs acc2 > acc-run2.log 2>&1
           tail -20 acc-run2.log
           grep -q '^seed: sites=1 registry=3 static=3$' acc-run2.log
-          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200$' acc-run2.log
+          grep -Eq '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9]+ allowlist_has_token=yes$' acc-run2.log
           # Проверка 3: маркер состояния пережил перезапуск.
           docker exec acc2 test -f /app/data/sites/tega/state.marker
           # Проверка D.2.2: повторный старт не создал дублей duty-tick —

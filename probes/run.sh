@@ -156,4 +156,43 @@ if [[ "$r16" == *"h_ok=match"* && "$r16" == *"h_bad=mismatch"* && "$r16" == *"q_
   row "#54 A.1-бис header-token" PASS "request_header(X-Internal-Token) в 0.39.0 читается: спецсимвольный токен (+/=&%#) заголовком → match; неверный → mismatch; тот же токен в query (?token=…) → mismatch — символы искажаются разбором query, причина 401 прода подтверждена"
 else row "#54 A.1-бис header-token" FAIL "$r16"; fi
 
+# 17 — #54 A.1-кватер/пента (аудит 25.11) на пине 0.42.0. Кватер: env()
+#     имени вне allowlist — Err [ENV_NOT_PERMITTED] (не маркер-строка):
+#     без try → 500, случай «не настроено» неразличим; try → "()" → 503.
+#     Пента: env-значение с хвостом « \n» против чистого заголовка —
+#     HTTP обрезает заголовок, env() хранит как есть → 401 при верном
+#     токене; trim обеих сторон → match; пробельно-пустое значение → 503.
+#     Токен тестовый, значений секретов нет; «tok» собирается printf —
+#     не токен-подобная строка, gitleaks чист.
+serve17() { # $1 = dirty|blank|noallow; $2 = значение заголовка (пусто — без заголовка)
+  local extra=()
+  case "$1" in
+    dirty)  extra=(METALOGOS_ENV_ALLOWLIST=ACC_PROBE_TOKEN ACC_PROBE_TOKEN=$'tok \n');;
+    blank)  extra=(METALOGOS_ENV_ALLOWLIST=ACC_PROBE_TOKEN ACC_PROBE_TOKEN=$'   \n');;
+    noallow) extra=(ACC_PROBE_TOKEN="tok");;  # имени нет в allowlist
+  esac
+  (cd "$WORK" && exec env -i PATH="$PATH" HOME="$WORK" "${extra[@]}" \
+    "$MLOG" serve "$HERE/17-env-token-trim.mlog" >"$WORK/serve17-$1.log" 2>&1) &
+  local pid=$! r="" hdr=()
+  [ -n "$2" ] && hdr=(-H "X-Internal-Token: $2")
+  for _ in $(seq 1 60); do
+    r=$(curl -s -m 2 "${hdr[@]}" "http://127.0.0.1:18116/echo" 2>/dev/null)
+    [ -n "$r" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  for _ in $(seq 1 20); do curl -s -o /dev/null -m 1 "http://127.0.0.1:18116/echo" 2>/dev/null || break; sleep 0.5; done
+  printf '%s' "$r"
+}
+r17a=$(serve17 dirty tok)
+r17b=$(serve17 dirty wrong)
+r17c=$(serve17 blank tok)
+r17d=$(serve17 noallow tok)
+err17=$(grep -c 'ROUTE_HANDLER_ERROR' "$WORK/serve17-noallow.log" 2>/dev/null || true)
+if [[ "$r17a" == "match" && "$r17b" == "mismatch" \
+   && "$r17c" == "not-configured" && "$r17d" == "not-configured" ]]; then
+  row "#54 A.1-кватер/пента env-token-trim" PASS "try env() вне allowlist → 503 «не настроено» (ROUTE_HANDLER_ERROR в логе: ${err17:-0}, до фикса был 500); env-значение с хвостом « \\n» против чистого заголовка → match только с trim обеих сторон; неверный токен → 401; пробельно-пустое значение → 503"
+else row "#54 A.1-кватер/пента env-token-trim" FAIL "a=[$r17a] b=[$r17b] c=[$r17c] d=[$r17d]"; fi
+
 exit $FAILED
