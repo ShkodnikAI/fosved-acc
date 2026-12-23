@@ -373,7 +373,11 @@ pattern DlBootstrap() -> String {
       let w_payload = to_string(get(pf, 3.0))
       let have = redact(to_string(contains(cron_prompts, w_prompt + "|" + w_payload)), "hash_only")
       if have != REF_TRUE {
-        let _ = cron_add(w_expr, w_prompt, w_tz, "skip", w_payload)
+        // №952 (переход 0.43.0, №1108): все паспорт-производные аргументы —
+        // мост redact(…, "all") у источника (форма office app.mlog:2671;
+        // зонд .probe_cron043.mlog V3/V4 PASS, V5 raw — отказ). "M H * * *",
+        // "DlTickAll", "Europe/Minsk", "HH:MM|tz" без ПДн — байт-в-байт.
+        let _ = cron_add(redact(w_expr, "all"), redact(w_prompt, "all"), redact(w_tz, "all"), "skip", redact(w_payload, "all"))
         created = created + 1.0
       }
     }
