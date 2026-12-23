@@ -129,7 +129,11 @@ pattern DutyBootstrap() -> String {
     if redact(to_string(found_n >= 1.0), "hash_only") == REF_TRUE {
       action = "exists"
     } else {
-      let _ = cron_add(expr, "DutyTickAll", "Europe/Minsk", "skip")
+      // №952 (переход 0.43.0, №1108): expr собран из паспорта (untrusted) —
+      // мост redact(…, "all") у источника (форма office app.mlog:2671
+      // /schedules/create; зонд .probe_cron043.mlog V3/V4 PASS); "*/N * * * *"
+      // без ПДн — значение байт-в-байт; prompt/tz — литералы (public).
+      let _ = cron_add(redact(expr, "all"), "DutyTickAll", "Europe/Minsk", "skip")
       action = "created"
     }
   }
