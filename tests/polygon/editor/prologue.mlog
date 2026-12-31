@@ -1,0 +1,26 @@
+// Подготовка полигона Редактора (наряд АСС-4.2, C.3) — запуск в
+// run-режиме из корня временного дерева (run.sh). Та же главная БД и kv,
+// что и у serve-процесса полигона (data/acc.db, data/memory.db):
+//   1. таблица mock_sends (мок шва SecSend — карточки владельцу при
+//      отказах политики Б); kv acc_mock_send=1 ставит /test/seed
+//      (АСС-1.13) — в проде шов шлёт через Telegram API;
+//   2. журнал (сайт journal): SiteInit — таблицы site.events для
+//      editor_pr / editor_card_large.
+import core/store as st
+
+db { url: "sqlite:data/acc.db" }
+memory { persist: "data/memory.db" }
+
+pattern Main1(x: String) -> String {
+  // 1) мок шва доставки
+  let gi = grant_issue("db:insert:mock_sends", 60, "unlimited")
+  let _ = db_execute_with_grant(gi, "CREATE TABLE IF NOT EXISTS mock_sends (ts REAL, text TEXT)", [])
+  // 2) журнал: ATTACH + схема (Journal делает только ATTACH)
+  let _ = st.SiteDb("journal")
+  let _ = st.SiteInit("journal")
+  return "prologue ok"
+}
+
+flow Main {
+  input: String = "" -> Main1 -> output
+}
