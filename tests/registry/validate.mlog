@@ -2,9 +2,13 @@
 // фикстуры валидатора. Запуск: bash tests/registry/check.sh (шаг CI).
 // АСС-3.1 (наряд #34, A.1): + валидатор параметров модуля «Цены»
 // (registry/prices_params.json: позитив из репо + негативы).
-// Ожидаемо: REGISTRY VALIDATION OK (positive=3 negative=10)
+// АСС-3.2 (наряд #69, A.5): + валидатор списка материалов
+// (registry/prices_materials.json: позитив из репо + 4 негатива:
+// unit вне enum, дубль id, секрет-строка, пустой name).
+// Ожидаемо: REGISTRY VALIDATION OK (positive=4 negative=14)
 import core/registry as reg
 import modules/prices/params as pparam
+import modules/prices/materials as pmat
 
 db { url: "sqlite::memory:" }
 
@@ -26,6 +30,11 @@ pattern Main1(_: String) -> String {
   let e3 = pparam.ValidatePricesParams(prm)
   let p3 = redact(to_string(e3 == ""), "hash_only")
   if p3 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  // АСС-3.2: список материалов из репозитория валиден
+  let mtl = read_file_or("registry/prices_materials.json", "")
+  let e4 = pmat.ValidatePricesMaterials(mtl)
+  let p4 = redact(to_string(e4 == ""), "hash_only")
+  if p4 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
   // ── негативы: валидатор отклоняет ──
   let n1 = reg.ValidateSources("[{\"id\":\"bad id\",\"kind\":\"registry\",\"domain\":\"x.example\",\"read_method\":\"http\",\"frequency\":\"weekly\",\"terms_checked\":true,\"status\":\"active\"}]")
   let q1 = redact(to_string(n1 != ""), "hash_only")
@@ -58,9 +67,22 @@ pattern Main1(_: String) -> String {
   let m4 = pparam.ValidatePricesParams("{\"outlier_pct\":{\"value\":30,\"approved\":\"yes\"},\"jump_pct\":{\"value\":20,\"approved\":false},\"stale_days\":{\"value\":30,\"approved\":false},\"min_sources\":{\"value\":3,\"approved\":false},\"vat\":{\"value\":\"unknown\",\"approved\":false},\"price_kind\":{\"value\":\"unknown\",\"approved\":false},\"frequency\":{\"value\":\"weekly\",\"approved\":false}}")
   let r4 = redact(to_string(m4 != ""), "hash_only")
   if r4 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  // АСС-3.2: негативы валидатора списка материалов
+  let s1 = pmat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"Цемент\", \"origin\": \"calc-draft\", \"unit\": \"тонна\"}]")
+  let t1 = redact(to_string(s1 != ""), "hash_only")
+  if t1 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let s2 = pmat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"Цемент\", \"origin\": \"calc-draft\", \"unit\": \"кг\"},{\"approved\": false, \"id\": \"m1\", \"name\": \"Песок\", \"origin\": \"calc-draft\", \"unit\": \"кг\"}]")
+  let t2 = redact(to_string(s2 != ""), "hash_only")
+  if t2 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let s3 = pmat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"Цемент\", \"note\": \"sk-abcdef\", \"origin\": \"calc-draft\", \"unit\": \"кг\"}]")
+  let t3 = redact(to_string(s3 != ""), "hash_only")
+  if t3 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let s4 = pmat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"\", \"origin\": \"calc-draft\", \"unit\": \"кг\"}]")
+  let t4 = redact(to_string(s4 != ""), "hash_only")
+  if t4 == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
   let mut verdict = "REGISTRY VALIDATION FAIL (positive+negative OK=" + to_string(ok) + " FAIL=" + to_string(fail) + ")"
   if redact(to_string(fail == 0.0), "hash_only") == REF_TRUE {
-    verdict = "REGISTRY VALIDATION OK (positive=3 negative=10)"
+    verdict = "REGISTRY VALIDATION OK (positive=4 negative=14)"
   }
   return verdict
 }
