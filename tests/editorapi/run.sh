@@ -51,6 +51,9 @@ cat > data/registry/models.json <<'EOS'
 EOS
 
 : > "$MOCKLOG"
+# prologue: таблица mock_sends (маршруты /test/mock-count читают её) —
+# тот же файл, что у полигона; trap ниже чистит data/acc.db
+"$ML" run tests/polygon/editor/prologue.mlog > /dev/null 2> prologue.err || { echo "EDITORAPI FAIL: prologue"; grep -v REDACT prologue.err | tail -3; exit 1; }
 MOCK_LOG="$MOCKLOG" python3 tests/editorapi/mock_github.py > "$FAKELOG" 2>&1 &
 MOCK=$!
 # Мост №325/ADR-0161 (как tests/registryapi/run.sh): serve-копия несёт
