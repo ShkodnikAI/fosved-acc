@@ -1,0 +1,46 @@
+{
+  "slug": "polygon",
+  "name": "Полигон АСС (тестовое предприятие)",
+  "url": "https://shkodnikai.github.io/acc-polygon/",
+  "languages": ["ru"],
+  "timezone": "Europe/Minsk",
+  "people": {
+    "approver_tg_env": "ACC_OWNER_TG_ID",
+    "editor_tg_env": null,
+    "expert_tg_env": null
+  },
+  "repo": {
+    "github": "ShkodnikAI/acc-polygon",
+    "branch": "main",
+    "deploy": "github_pages",
+    "health_url": "https://shkodnikai.github.io/acc-polygon/",
+    "key_envs": []
+  },
+  "checks": {
+    "uptime_every_min": 15,
+    "daily_at": "07:00",
+    "pages": [
+      {"path": "/", "expect_text": "Тестовое предприятие"},
+      {"path": "/prices.html", "expect_text": "Прайс-лист"},
+      {"path": "/news.html", "expect_text": "Новости предприятия"},
+      {"path": "/about.html", "expect_text": "О предприятии"}
+    ]
+  },
+  "modules": ["duty", "editor"],
+  "limits": {"tokens_per_day": 0, "deploys_per_day": 0},
+  "domain": {
+    "registrar": null,
+    "registrar_panel_url": null,
+    "expires": null,
+    "expires_source": "auto",
+    "autorenew": null,
+    "dns_provider": null,
+    "warn_days": [60, 30, 7],
+    "renewal_owner": "owner"
+  },
+  "profile": "sandbox",
+  "participation": "pr_auto_merge",
+  "platform": {"adapter": "github_pages", "cdn": null},
+  "models": {"policy": "router", "allow": [], "deny": [], "tokens_per_day": 0},
+  "sources": ["github-api", "healthchecks-hc-ping"]
+}
