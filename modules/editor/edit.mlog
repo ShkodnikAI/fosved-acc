@@ -1,0 +1,234 @@
+// Редактор — карточка правки → черновой PR в полигон (наряд АСС-4.2,
+// блок B; ТЗ §16 этап 3, §17 п. 8 решение Б). Полигон — acc-polygon
+// (решение Д владельца 31.12: публичный тестовый репозиторий, только
+// синтетический контент; реальные сайты — этап 7).
+//
+// EdApply(card) — вход: карточка правки, распарсенный JSON
+//   {slug, path, old, new, reason, source} (json_body() тестового
+//   маршрута; конвейер 4.3+ передаст тот же Struct). Проверки политики Б:
+//   B.1 файл в белом списке контентных страниц полигона и существует
+//       в head main (GET /contents);
+//   B.2 old встречается ровно 1 раз;
+//   B.3 дифф ≤ 20 строк (замена old→new, префикс/суффикс-выравнивание);
+//   B.4 old/new — только текст/число/дата: < > " ` { } запрещены;
+//   B.5 решение: все проверки пройдены → PR через ghpr.OpenPRRepo
+//       ("ShkodnikAI/acc-polygon", …), ветка acc-edit/<path>-<ts>;
+//       любой отказ → журнал editor_card_large + Telegram-карточка
+//       владельцу (шов bot.SecSend) и никакого PR.
+//   Возврат: "pr_url: <url>" | "card_large: <причина>" | "error: <причина>".
+//   Журнал: Journal("journal", "editor_pr", slug + " " + path + " " + pr)
+//   после PR; Journal("journal", "editor_card_large", …) при отказе.
+//
+// Безопасность: токен ACC_GITHUB_TOKEN — fail-closed (без env — error
+// БЕЗ запроса); ACC_OWNER_TG_ID пуст → только журнал; поля карточки —
+// недоверенные производные, в egress (тело PR, Telegram, журнал) —
+// только через мост redact(…, "all") (ADR-0154 §10); path после белого
+// списка заменяется литералом списка (адресный аргумент URL — без
+// недоверенных частей); old/new в код файла идут как строковые
+// аргументы replace (не адрес). Черновой PR в терминах диспатча #78 —
+// обычный PR от ветки acc-edit/…: GitHub-флаг draft требует PATCH
+// (0.32.0 — нет), жизненный цикл ведёт АСС-4.3 (POST /pulls/{n}/merge).
+
+import core/http as http
+import core/github_pr as ghpr
+import core/store as st
+import core/ledger as lg
+import modules/secretary/bot as bot
+
+// белый список контентных файлов полигона (наряд B.1) — только 4 страницы
+// каркаса acc-polygon (АСС-4.1); стили/скрипты/новые страницы — не мелкая
+// правка по определению решения Б.
+pattern EdFiles() -> Any {
+  return ["index.html", "prices.html", "news.html", "about.html"]
+}
+
+// B.4: признак разметки/кода в строке. Возврат "yes"/"no".
+pattern EdMarkup(s: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let bad = redact(to_string(contains(s, "<") or contains(s, ">") or contains(s, "\"") or contains(s, "`") or contains(s, "{") or contains(s, "}")), "hash_only")
+  if bad == REF_TRUE {
+    return "yes"
+  }
+  return "no"
+}
+
+// B.3: дифф замены old_text → new_text в строках: общий префикс и
+// суффикс выравниваются, дифф = (строки между ними в старом) +
+// (в новом). Замена в существующем блоке — правка локальна, формула
+// даёт точный удалённые+добавленные счёт без LCS.
+// NB: составных условий в while прецедентами платформы не зафиксировано —
+// границы цикла гвардятся break-ами в теле (sblk_011).
+pattern EdDiff(old_text: String, new_text: String) -> Float {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let a = split(old_text, "\n")
+  let b = split(new_text, "\n")
+  let la = to_float(len(a))
+  let lb = to_float(len(b))
+  let mut i = 0.0
+  while i < la {
+    let in_b = redact(to_string(i < lb), "hash_only")
+    if in_b != REF_TRUE {
+      break
+    }
+    let x = redact(to_string(to_string(get(a, i)) == to_string(get(b, i))), "hash_only")
+    if x != REF_TRUE {
+      break
+    }
+    i = i + 1.0
+  }
+  let lim_a = la - i
+  let lim_b = lb - i
+  let mut j = 0.0
+  while j < lim_a {
+    let in_b2 = redact(to_string(j < lim_b), "hash_only")
+    if in_b2 != REF_TRUE {
+      break
+    }
+    let y = redact(to_string(to_string(get(a, la - 1.0 - j)) == to_string(get(b, lb - 1.0 - j))), "hash_only")
+    if y != REF_TRUE {
+      break
+    }
+    j = j + 1.0
+  }
+  return (la - i - j) + (lb - i - j)
+}
+
+// B.5 ветка отказа: журнал + карточка владельцу, никакого PR.
+// Возврат — "card_large: <причина>" (в тестах grep-гейт).
+pattern EdReject(slug: String, path: String, reason: String) -> String {
+  let _ = st.SiteInit("journal")
+  let _ = lg.Journal("journal", "editor_card_large", redact(slug, "all") + " " + redact(path, "all") + " " + redact(reason, "all"))
+  let owner = try env_or("ACC_OWNER_TG_ID", "")
+  let owner_s = to_string(owner)
+  let no_owner = redact(to_string(owner_s == "()" or owner_s == ""), "hash_only")
+  if no_owner != redact(to_string(true), "hash_only") {
+    // прод: Telegram владельцу через шов Секретаря (полигон — mock_sends)
+    let _ = bot.SecSend(redact(owner_s, "all"), "АСС Редактор: правка отклонена политикой Б (§17 п. 8) — " + redact(path, "all") + ": " + redact(reason, "all"))
+  }
+  return "card_large: " + reason
+}
+
+pattern EdApply(card: Any) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  // 0) поля карточки (json_body — недоверенный производный; has_field+точка —
+  // рецепт SecWebhook, modules/secretary/bot.mlog)
+  let has_slug = redact(to_string(has_field(card, "slug") == 1.0), "hash_only")
+  if has_slug != REF_TRUE {
+    return "error: карточка без slug"
+  }
+  let slug = to_string(card.slug)
+  let is_poly = redact(to_string(slug == "polygon"), "hash_only")
+  if is_poly != REF_TRUE {
+    return "error: карточка не полигона (" + redact(slug, "all") + ") — реальные сайты: этап 7"
+  }
+  let has_path = redact(to_string(has_field(card, "path") == 1.0), "hash_only")
+  if has_path != REF_TRUE {
+    return "error: карточка без path"
+  }
+  let has_old = redact(to_string(has_field(card, "old") == 1.0), "hash_only")
+  if has_old != REF_TRUE {
+    return "error: карточка без old"
+  }
+  let has_new = redact(to_string(has_field(card, "new") == 1.0), "hash_only")
+  if has_new != REF_TRUE {
+    return "error: карточка без new"
+  }
+  let path = to_string(card.path)
+  let old = to_string(card.old)
+  let new = to_string(card.new)
+  let mut reason = ""
+  let has_reason = redact(to_string(has_field(card, "reason") == 1.0), "hash_only")
+  if has_reason == REF_TRUE {
+    reason = to_string(card.reason)
+  }
+  let mut source = ""
+  let has_source = redact(to_string(has_field(card, "source") == 1.0), "hash_only")
+  if has_source == REF_TRUE {
+    source = to_string(card.source)
+  }
+  // 1) B.1 белый список: path заменяется литералом списка (для URL)
+  let mut found_path = ""
+  each f in EdFiles() {
+    let hit = redact(to_string(to_string(f) == path), "hash_only")
+    if hit == REF_TRUE {
+      found_path = to_string(f)
+    }
+  }
+  let fp_ok = redact(to_string(found_path != ""), "hash_only")
+  if fp_ok != REF_TRUE {
+    return EdReject(slug, path, "файл вне белого списка полигона (контентные страницы)")
+  }
+  // 2) B.4 разметка/код в old/new запрещены (текст/число/дата)
+  let mo = EdMarkup(old)
+  if redact(to_string(mo == "yes"), "hash_only") == REF_TRUE {
+    return EdReject(slug, path, "old содержит разметку или код (политика Б)")
+  }
+  let mn = EdMarkup(new)
+  if redact(to_string(mn == "yes"), "hash_only") == REF_TRUE {
+    return EdReject(slug, path, "new содержит разметку или код (политика Б)")
+  }
+  // 3) пустые/одинаковые — правки нет
+  let empty = redact(to_string(old == "" or new == ""), "hash_only")
+  if empty == REF_TRUE {
+    return EdReject(slug, path, "пустое old или new")
+  }
+  let same = redact(to_string(old == new), "hash_only")
+  if same == REF_TRUE {
+    return EdReject(slug, path, "old и new совпадают — правки нет")
+  }
+  // 4) токен fail-closed: без ACC_GITHUB_TOKEN — error БЕЗ запроса
+  let token = try env_or("ACC_GITHUB_TOKEN", "")
+  let token_s = to_string(token)
+  let no_token = redact(to_string(token_s == "()" or token_s == ""), "hash_only")
+  if no_token == REF_TRUE {
+    return "error: не настроен ACC_GITHUB_TOKEN (docs/runbook/deploy.md, шаг 2)"
+  }
+  let base = try env_or("ACC_GITHUB_API_BASE", "https://api.github.com")
+  // мост №952: base — публичный адрес, low-entropy (рецепт OpenPRRepo)
+  let mut base_s = redact(to_string(base), "all")
+  let base_empty = redact(to_string(base_s == "()" or base_s == ""), "hash_only")
+  if base_empty == REF_TRUE {
+    base_s = "https://api.github.com"
+  }
+  let h = ghpr.GhHeaders(token_s)
+  // 5) B.1 существование: текущий файл в head main полигона
+  let u1 = try http.SafeGetH(base_s + "/repos/ShkodnikAI/acc-polygon/contents/" + found_path + "?ref=main", h)
+  let content_b64 = ghpr.GhField(u1, "content", "")
+  let enc = ghpr.GhField(u1, "encoding", "")
+  let c_ok = redact(to_string(content_b64 != "" and enc == "base64"), "hash_only")
+  if c_ok != REF_TRUE {
+    return EdReject(slug, path, "файл не существует в head main (новая страница — не мелкая правка)")
+  }
+  // base64 GitHub с переносами строк — чистим перед decode
+  let text = base64_decode(replace(content_b64, "\n", ""))
+  // 6) B.2 old ровно 1 раз (split по разделителю: N вхождений → N+1 частей)
+  let parts = split(text, old)
+  let occ = to_float(len(parts)) - 1.0
+  let one = redact(to_string(occ == 1.0), "hash_only")
+  if one != REF_TRUE {
+    let zero = redact(to_string(occ < 1.0), "hash_only")
+    if zero == REF_TRUE {
+      return EdReject(slug, path, "old не найден в файле")
+    }
+    return EdReject(slug, path, "old встречается " + redact(to_string(occ), "all") + " раз — неоднозначная правка")
+  }
+  // 7) B.3 дифф ≤ 20 строк
+  let new_text = replace(text, old, new)
+  let d = EdDiff(text, new_text)
+  let d_ok = redact(to_string(d <= 20.0), "hash_only")
+  if d_ok != REF_TRUE {
+    return EdReject(slug, path, "дифф " + redact(to_string(d), "all") + " строк больше порога 20 (политика Б)")
+  }
+  // 8) B.5 решение: мелкая → черновой PR в полигон; журнал + возврат
+  let title = "editor: " + found_path
+  let mut body = "Карточка правки (АСС-4.2, политика Б §17 п. 8, решение Д — полигон acc-polygon).\n\nФайл: " + redact(found_path, "all") + "\nБыло: " + redact(old, "all") + "\nСтало: " + redact(new, "all") + "\nПричина: " + redact(reason, "all") + "\nИсточник: " + redact(source, "all") + "\nДифф: " + redact(to_string(d), "all") + " строк (порог 20)"
+  body = body + "\n\nДальше — АСС-4.3: авто-мерж после зелёного CI полигона; страховка — автооткат Дежурным (АСС-4.4)."
+  let pr = ghpr.OpenPRRepo("ShkodnikAI/acc-polygon", found_path, new_text, title, body)
+  let pr_err = redact(to_string(starts_with(pr, "error:")), "hash_only")
+  if pr_err == REF_TRUE {
+    return pr
+  }
+  let _ = st.SiteInit("journal")
+  let _ = lg.Journal("journal", "editor_pr", redact(slug, "all") + " " + redact(found_path, "all") + " " + redact(pr, "all"))
+  return "pr_url: " + pr
+}
