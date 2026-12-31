@@ -1,3 +1,4 @@
+profile capability { allow_carrier: "send_message" allow_carrier: "http_post" }
 // Служебное serve-приложение полигона Редактора (наряд АСС-4.2, C.3) —
 // НЕ прод. Запускается tests/polygon/editor/run.sh и tests/editorapi/run.sh
 // (порт 18458 / 10001, только localhost; шапка profile legacy
