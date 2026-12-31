@@ -1,7 +1,11 @@
 // PR через GitHub API — Git Data API (наряд АСС-2.4, A.2).
 //
-// OpenPR(path, new_text, title, body) -> String: URL PR или
-// "error: <причина>".
+// OpenPRRepo(repo, path, new_text, title, body) -> String: URL PR или
+// "error: <причина>". АСС-4.2 A.1: параметризация репозитория — Редактор
+// открывает PR в полигон ShkodnikAI/acc-polygon тем же Git Data API.
+// OpenPR(path, new_text, title, body) — прежняя сигнатура, делегирует
+// с репозиторием fosved-acc: вызовы intake/form.mlog (паспорт) и
+// app.mlog (реестры Mini App) не меняются.
 //
 // NB о платформе: в 0.32.0 нет HTTP PUT/PATCH builtins (REFERENCE: только
 // http_get/http_post/multipart/download), а REST-обновление файла
@@ -76,6 +80,11 @@ pattern GhField(resp: Any<public>, json_path: String, field: String) -> String {
 }
 
 pattern OpenPR(path: String, new_text: String, title: String, body: String) -> String {
+  // АСС-4.2 A.1: прежние вызовы (паспорта, реестры) — без изменений.
+  return OpenPRRepo("ShkodnikAI/fosved-acc", path, new_text, title, body)
+}
+
+pattern OpenPRRepo(repo: String, path: String, new_text: String, title: String, body: String) -> String {
   let REF_TRUE = redact(to_string(true), "hash_only")
   // 0) токен: пустой/Err → понятная ошибка БЕЗ запроса (наряд A.2)
   let token = try env_or("ACC_GITHUB_TOKEN", "")
@@ -94,7 +103,8 @@ pattern OpenPR(path: String, new_text: String, title: String, body: String) -> S
   if base_empty == REF_TRUE {
     base_s = "https://api.github.com"
   }
-  let repo = "ShkodnikAI/fosved-acc"
+  // NB: АСС-4.2 A.1 — repo параметром (ShkodnikAI/acc-polygon у Редактора,
+  // ShkodnikAI/fosved-acc в OpenPR-делегировании); хардкода больше нет.
   let h = GhHeaders(token_s)
   // 1) head main → base_sha
   let r1 = try http.SafeGetH(base_s + "/repos/" + repo + "/git/ref/heads/main", h)
@@ -134,9 +144,11 @@ pattern OpenPR(path: String, new_text: String, title: String, body: String) -> S
   if commit_ok != REF_TRUE {
     return "error: github: commit не создан"
   }
-  // 6) ветка acc-ui/<path-slug>-<ts> сразу на новом коммите
+  // 6) ветка acc-edit/<path-slug>-<ts> сразу на новом коммите
+  //    (АСС-4.2 A.1: общий префикс конвейера правок; прежний acc-ui/
+  //    заменён — имя ветки тесты не сверяют, вызовы не менялись)
   let ts = to_int(now_unix())
-  let branch = "acc-ui/" + replace(replace(path, "/", "-"), ".json", "") + "-" + to_string(ts)
+  let branch = "acc-edit/" + replace(replace(path, "/", "-"), ".json", "") + "-" + to_string(ts)
   let ref_body = json_encode({ref: "refs/heads/" + branch, sha: commit_sha})
   let r6 = try http.SafePost(base_s + "/repos/" + repo + "/git/refs", ref_body, h)
   let ref_ref = GhField(r6, "ref", "")
