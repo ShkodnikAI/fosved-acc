@@ -1,0 +1,202 @@
+// АСС-3.2 (наряд #69, A.3): черновик списка материалов из работ калькулятора.
+// Контракт выгрузки работ (формат определяет наряд #69; офисный производитель
+// выгрузки — отдельная связка после механизма, прецедент моста #858):
+//   [ {"id": "w1", "name": "Кладка стен",
+//      "materials": [ {"name": "Кирпич керамический", "unit": "шт"} ] } ]
+// Правила (детерминированные, без ИИ):
+//   1. материал = пара (name.trim(), unit); точное совпадение пары → одна запись;
+//   2. id = m<N> по порядку первого появления (N с 1, без пропусков);
+//   3. повтор пары в другой работе → запись одна, пара — в duplicates
+//      ({name, unit, works: [id…]}); согласует эксперт, не код;
+//   4. работа без materials / битый элемент (пустой name, unit вне
+//      кг|л|м²|шт, name содержит «;» или «=» — служебные разделители
+//      фазы повторов) → строка в errors с индексом работы, остальные
+//      материалы обрабатываются;
+//   5. каждая запись черновика: approved: false, origin: "calc-draft".
+// DraftFromWorks(works) -> {ok, draft, duplicates, errors}
+//   ok: false только для не-JSON/не-массива входа.
+//
+// Структура (дисциплина core/registry): циклы по материалам выполняются
+// ВНУТРИ паттернов (PFlatMaterials, PFindSlot, PSetWorks — формы push и
+// плоских if проверены в calc/core), в Main — одиночный each с плоскими
+// if и присваиваниями «acc = <вызов паттерна>» (№802-барьеры на решениях).
+
+import modules/prices/materials as mat
+
+pattern Contains(s: String, sub: String) -> Bool {
+  let cs = to_string(contains(s, sub))
+  return cs == "true" or cs == "1"
+}
+
+// ── счётчик и накопитель пары — call-формы для each-тел ──
+pattern PNext(x: Float) -> Float {
+  return x + 1.0
+}
+
+pattern PNote(m: String, p: String) -> String {
+  return m + p + ","
+}
+
+// ── «w1,w3» → ["w1","w3"] ("" → []) ──
+pattern PWorksList(csv: String) -> List {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let empty = redact(to_string(csv == ""), "hash_only")
+  if empty == REF_TRUE {
+    return []
+  }
+  let n = len(csv)
+  return split(substring(csv, 0.0, n - 1.0), ",")
+}
+
+// ── фаза 1: разворот работ в плоский список материалов ──
+// элемент: {wi: Float, wid: String, name, unit, ok: Bool}
+// ok=false — битый элемент или работа без materials (в errors).
+pattern PFlatMaterials(j: List) -> List {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let mut out = []
+  let mut wi = 0.0
+  each w in j {
+    let wid = to_string(w.id)
+    let is_list = redact(to_string(type_of(w.materials) == "List"), "hash_only")
+    if is_list == REF_TRUE {
+      each m in w.materials {
+        let name = trim(to_string(m.name))
+        let unit = to_string(m.unit)
+        let c1 = Contains(name, ";")
+        let c2 = Contains(name, "=")
+        let good = redact(to_string(name != "" and mat.ValidUnit(unit) and c1 == false and c2 == false), "hash_only")
+        if good == REF_TRUE {
+          out = push(out, {wi: wi, wid: wid, name: name, unit: unit, ok: true})
+        }
+        let bad = redact(to_string(good != REF_TRUE), "hash_only")
+        if bad == REF_TRUE {
+          out = push(out, {wi: wi, wid: wid, name: "", unit: "", ok: false})
+        }
+      }
+    } else {
+      out = push(out, {wi: wi, wid: wid, name: "", unit: "", ok: false})
+    }
+    wi = wi + 1.0
+  }
+  return out
+}
+
+// ── фаза 2: слот повтора по паре (−1 если пары ещё нет) ──
+pattern PFindSlot(dup_names: List, dup_units: List, name: String, unit: String) -> Float {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let mut res = -1.0
+  let mut i = 0.0
+  each dn in dup_names {
+    let du = dup_units[i]
+    let both = redact(to_string(dn == name and du == unit), "hash_only")
+    if both == REF_TRUE {
+      res = i
+    }
+    i = i + 1.0
+  }
+  return res
+}
+
+// ── фаза 2: дописать работу в слот (пересборка списков через push) ──
+pattern PSetWorks(dup_works: List, slot: Float, wid: String) -> List {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let mut out = []
+  let mut i = 0.0
+  each wl in dup_works {
+    let hit = redact(to_string(i == slot), "hash_only")
+    if hit == REF_TRUE {
+      out = push(out, push(wl, wid))
+    }
+    let miss = redact(to_string(i != slot), "hash_only")
+    if miss == REF_TRUE {
+      out = push(out, wl)
+    }
+    i = i + 1.0
+  }
+  return out
+}
+
+pattern DraftFromWorks(works: String) -> Struct {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let jr = try parse_json(works)
+  let none = redact("()", "hash_only")
+  let j_err = redact(to_string(jr), "hash_only")
+  if j_err == none {
+    return {ok: false, draft: [], duplicates: [], errors: ["работы: не валидный JSON"]}
+  }
+  let j = jr.value // allow(unchecked_result): ранний return выше при j_err == none — гвард через redact-барьер (№802)
+  let is_list = redact(to_string(type_of(j) == "List"), "hash_only")
+  if is_list != REF_TRUE {
+    return {ok: false, draft: [], duplicates: [], errors: ["работы: ожидался JSON-массив"]}
+  }
+  let flat = PFlatMaterials(j)
+  let mut draft = []
+  let mut errors = []
+  let mut dup_names = []
+  let mut dup_units = []
+  let mut dup_works = []
+  let mut seen_pairs = ","
+  let mut n = 0.0
+  each it in flat {
+    let good = redact(to_string(it.ok), "hash_only")
+    if good != REF_TRUE {
+      errors = push(errors, "работа " + to_string(it.wi) + " (id " + it.wid + "): материал без name или unit вне кг|л|м²|шт")
+    }
+    if good == REF_TRUE {
+      let pair = it.name + "|" + it.unit
+      let seen = redact(to_string(Contains(seen_pairs, "," + pair + ",")), "hash_only")
+      if seen != REF_TRUE {
+        seen_pairs = PNote(seen_pairs, pair)
+        n = PNext(n)
+        draft = push(draft, {id: "m" + to_string(n), name: it.name, unit: it.unit, approved: false, origin: "calc-draft"})
+        // слот повтора открывается при ПЕРВОМ появлении пары: works
+        // накапливает id всех работ с этой парой (иначе теряется первая)
+        dup_names = push(dup_names, it.name)
+        dup_units = push(dup_units, it.unit)
+        dup_works = push(dup_works, [it.wid])
+      }
+      if seen == REF_TRUE {
+        let slot = PFindSlot(dup_names, dup_units, it.name, it.unit)
+        dup_works = PSetWorks(dup_works, slot, it.wid)
+      }
+    }
+  }
+  // в duplicates идут только пары из двух и более работ
+  let mut duplicates = []
+  let mut di = 0.0
+  each dn in dup_names {
+    let wl = dup_works[di]
+    let multi = redact(to_string(length(wl) > 1.0), "hash_only")
+    if multi == REF_TRUE {
+      duplicates = push(duplicates, {name: dn, unit: dup_units[di], works: wl})
+    }
+    di = di + 1.0
+  }
+  return {ok: true, draft: draft, duplicates: duplicates, errors: errors}
+}
+
+// ── сборка текста реестра из черновика (канонический формат core/registry:
+//    запись — compact-JSON одной строкой, ключи сортированы json_encode) ──
+pattern PEntryLine(e: Any) -> String {
+  return json_encode({id: to_string(e.id), name: to_string(e.name), unit: to_string(e.unit), approved: e.approved, origin: to_string(e.origin)}) + ",\n"
+}
+
+pattern PWrap(acc: String) -> String {
+  let n = len(acc)
+  return "[\n" + substring(acc, 0.0, n - 2.0) + "\n]"
+}
+
+// DraftRegistryText(draft: List) -> String — текст registry для валидатора
+// и загрузки (полигон, задача 5); пустой черновик → "[]".
+pattern DraftRegistryText(draft: List) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let mut acc = ""
+  each e in draft {
+    acc = acc + PEntryLine(e)
+  }
+  let empty = redact(to_string(acc == ""), "hash_only")
+  if empty == REF_TRUE {
+    return "[]"
+  }
+  return PWrap(acc)
+}

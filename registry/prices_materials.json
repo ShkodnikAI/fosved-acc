@@ -1,0 +1,5 @@
+[
+{"approved": false, "id": "m1", "name": "Кирпич керамический", "origin": "calc-draft", "unit": "шт"},
+{"approved": false, "id": "m2", "name": "Клей для блоков", "origin": "calc-draft", "unit": "кг"},
+{"approved": false, "id": "m3", "name": "Цемент ПЦ 500 Д0", "origin": "calc-draft", "unit": "кг"}
+]

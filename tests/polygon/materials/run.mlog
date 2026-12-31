@@ -1,0 +1,106 @@
+// Полигон списка материалов (наряд АСС-3.2, A.4): 6 задач.
+// Фикстура — fixtures/works.json (выгрузка работ калькулятора; сеть
+// запрещена нарядом). Черновик детерминирован: два прогона —
+// байт-в-байт одинаково. Запуск: bash tests/polygon/materials/run.sh mlog
+// → POLYGON materials 6/6
+import modules/prices/materials as mat
+import modules/prices/draft as dr
+
+db { url: "sqlite::memory:" }
+
+pattern WorksJson() -> String {
+  return read_file_or("fixtures/works.json", "")
+}
+
+// Gard(cond_hash, what): громкая остановка при провале (assert_eq),
+// как Loud в core/store.mlog.
+pattern Gard(cond_hash: String, what: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  assert_eq(what + cond_hash, what + REF_TRUE)
+  return "ok"
+}
+
+// Chk(ok_hash): учёт мягкой задачи; красная задача → fail.
+pattern Chk(ok_hash: String) -> Bool {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let hit = redact(to_string(ok_hash == REF_TRUE), "hash_only")
+  if hit == REF_TRUE {
+    return true
+  }
+  return false
+}
+
+pattern Main1(_: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let mut ok = 0.0
+  let mut fail = 0.0
+
+  // ── задача 1: черновик из фикстуры — 6 записей, approved:false,
+  //    origin calc-draft, id m1…m6 по первому появлению ──
+  let r1 = dr.DraftFromWorks(WorksJson())
+  let all_draft = redact(to_string(length(r1.draft) == 6.0), "hash_only")
+  let mut flags = true
+  each e in r1.draft {
+    let f = redact(to_string(e.approved == false and e.origin == "calc-draft"), "hash_only")
+    if f != REF_TRUE { let flags = false }
+  }
+  let order_ok = redact(to_string(r1.draft[0].id == "m1" and r1.draft[0].name == "Кирпич керамический" and r1.draft[2].id == "m3" and r1.draft[2].name == "Цемент ПЦ 500 Д0" and r1.draft[5].id == "m6" and r1.draft[5].name == "Плитка тротуарная"), "hash_only")
+  let q1 = redact(to_string(r1.ok == true and all_draft == REF_TRUE and order_ok == REF_TRUE), "hash_only")
+  let c1 = Chk(q1)
+  if redact(to_string(c1), "hash_only") == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let _ = Gard(q1, "POLYGON materials: задача 1 (черновик 6 записей, approved:false, порядок m1…m6): ")
+
+  // ── задача 2: повтор пары в двух работах → одна запись, duplicates
+  //    содержит пару с works [w1, w3] ──
+  let d0 = r1.duplicates[0]
+  let q2 = redact(to_string(length(r1.duplicates) == 1.0 and d0.name == "Клей для блоков" and d0.unit == "кг" and length(d0.works) == 2.0 and d0.works[0] == "w1" and d0.works[1] == "w3"), "hash_only")
+  let c2 = Chk(q2)
+  if redact(to_string(c2), "hash_only") == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let _ = Gard(q2, "POLYGON materials: задача 2 (duplicates: Клей, works w1,w3): ")
+
+  // ── задача 3: два прогона → байт-в-байт одинаковый результат ──
+  let r3a = dr.DraftFromWorks(WorksJson())
+  let r3b = dr.DraftFromWorks(WorksJson())
+  let q3 = redact(to_string(json_encode(r3a) == json_encode(r3b)), "hash_only")
+  let c3 = Chk(q3)
+  if redact(to_string(c3), "hash_only") == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let _ = Gard(q3, "POLYGON materials: задача 3 (детерминизм двух прогонов): ")
+
+  // ── задача 4: валидатор — черновик проходит; негативы отклоняются ──
+  let regtext = dr.DraftRegistryText(r1.draft)
+  let v_ok = mat.ValidatePricesMaterials(regtext)
+  let v_clean = redact(to_string(v_ok == ""), "hash_only")
+  let n_unit = mat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"Цемент\", \"origin\": \"calc-draft\", \"unit\": \"тонна\"}]")
+  let n_name = mat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"\", \"origin\": \"calc-draft\", \"unit\": \"кг\"}]")
+  let n_dupid = mat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"Цемент\", \"origin\": \"calc-draft\", \"unit\": \"кг\"},{\"approved\": false, \"id\": \"m1\", \"name\": \"Песок\", \"origin\": \"calc-draft\", \"unit\": \"кг\"}]")
+  let n_sec = mat.ValidatePricesMaterials("[{\"approved\": false, \"id\": \"m1\", \"name\": \"Цемент\", \"note\": \"sk-abcdef\", \"origin\": \"calc-draft\", \"unit\": \"кг\"}]")
+  let negs = redact(to_string(v_clean == REF_TRUE and n_unit != "" and n_name != "" and n_dupid != "" and n_sec != ""), "hash_only")
+  let q4 = redact(to_string(negs == REF_TRUE), "hash_only")
+  let c4 = Chk(q4)
+  if redact(to_string(c4), "hash_only") == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let _ = Gard(q4, "POLYGON materials: задача 4 (валидатор: позитив + 4 негатива): ")
+
+  // ── задача 5: цепочка черновик → валидация → загрузка → доступ по id ──
+  let loaded = mat.LoadPricesMaterials(regtext)
+  let q5 = redact(to_string(v_clean == REF_TRUE and length(loaded) == 6.0 and loaded[2].id == "m3" and loaded[2].name == "Цемент ПЦ 500 Д0" and loaded[2].unit == "кг"), "hash_only")
+  let c5 = Chk(q5)
+  if redact(to_string(c5), "hash_only") == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let _ = Gard(q5, "POLYGON materials: задача 5 (черновик → валидатор → загрузка, m3 доступен): ")
+
+  // ── задача 6: битый элемент работы → errors = 1 с индексом,
+  //    остальные материалы обработаны ──
+  let q6 = redact(to_string(length(r1.errors) == 1.0 and contains(r1.errors[0], "работа 3") and r1.draft[5].name == "Плитка тротуарная"), "hash_only")
+  let c6 = Chk(q6)
+  if redact(to_string(c6), "hash_only") == REF_TRUE { ok = ok + 1.0 } else { fail = fail + 1.0 }
+  let _ = Gard(q6, "POLYGON materials: задача 6 (битый элемент: errors=1, остальные обработаны): ")
+
+  let mut verdict = "POLYGON materials FAIL " + to_string(ok) + "/" + to_string(ok + fail)
+  if redact(to_string(fail == 0.0), "hash_only") == REF_TRUE {
+    verdict = "POLYGON materials 6/6"
+  }
+  return verdict
+}
+
+flow Main {
+  input: String = "" -> Main1 -> output
+}

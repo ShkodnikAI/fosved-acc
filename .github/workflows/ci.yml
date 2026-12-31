@@ -103,6 +103,8 @@ jobs:
         run: bash tests/miniapp/run.sh mlog | tee miniapp.out | grep -q "MINIAPP OK 7/7"
       - name: Полигон Цен (АСС-3.1 A.4) — 6/6, фикстуры без сети
         run: bash tests/polygon/prices/run.sh mlog | tee polygon-prices.out | grep -q "POLYGON prices 6/6"
+      - name: Полигон списка материалов (АСС-3.2 A.4) — 6/6, фикстуры без сети
+        run: bash tests/polygon/materials/run.sh mlog | tee polygon-materials.out | grep -q "POLYGON materials 6/6"
       - name: Валидация реестров (АСС-2.4 A.1) — файлы репозитория + негативы
         run: bash tests/registry/check.sh mlog
       - name: Реестры через Mini App (АСС-2.4 A.3) — 5/5, мок GitHub
@@ -249,8 +251,8 @@ jobs:
           done
           docker logs acc > acc-run1.log 2>&1
           tail -20 acc-run1.log
-          # Проверка 1: строка сида в логе старта.
-          grep -q '^seed: sites=1 registry=3 static=3$' acc-run1.log
+          # Проверка 1: строка сида в логе старта (АСС-3.2: +prices_materials → registry=4).
+          grep -q '^seed: sites=1 registry=4 static=3$' acc-run1.log
           # Проверка D.2.1: все три расписания зарегистрированы на старте.
           grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run1.log
           # Проверка 2: паспорт сайта оказался на диске.
@@ -279,7 +281,7 @@ jobs:
           done
           docker logs acc2 > acc-run2.log 2>&1
           tail -20 acc-run2.log
-          grep -q '^seed: sites=1 registry=3 static=3$' acc-run2.log
+          grep -q '^seed: sites=1 registry=4 static=3$' acc-run2.log
           grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run2.log
           # Проверка 3: маркер состояния пережил перезапуск.
           docker exec acc2 test -f /app/data/sites/tega/state.marker

@@ -1,0 +1,141 @@
+// АСС-3.2 (наряд #69, A.2): реестр согласованного списка материалов
+// (ТЗ §10.1) + валидатор. Формат — ADR-0002 (JSON, правило 8 секретов).
+// Файл — registry/prices_materials.json: массив записей
+//   {id, name, unit, approved, origin}
+//   id: ^[a-z0-9][a-z0-9-]{0,63}$, уникален;
+//   name: непустая строка ≤ 200; пара name+unit уникальна;
+//   unit: кг | л | м² | шт (те же единицы, что ParsePack);
+//   approved: bool — до вердикта владельца/эксперта false;
+//   origin: manual | calc-draft.
+// Секрет-гвард (правило 8): ключи token|key|secret|password|api_key и
+// значения с префиксами sk-/ghp_/github_pat_/xox или целиком 6–12 цифр —
+// отклонение. Плоский скан записи — копия core/registry RegScanEntry
+// (VM-safe, проба АСС-2.4); модуль самодостаточен: modules не импортируют
+// core (конвенция репо), поэтому PScanString — локальная копия
+// core/passport ScanString.
+//
+// ValidatePricesMaterials(text) -> "" (ok) | "prices_materials: <причина>".
+// LoadPricesMaterials(text) -> List — только для текста, прошедшего
+// валидатор (полигон валидирует перед загрузкой).
+//
+// Все решения по недоверенным данным (текст из read_file) — inline-барьер
+// redact(…, "hash_only") (ADR-0002 примечание, рецепт #546).
+// Пустой массив допустим: список согласовывает эксперт, черновик может
+// быть пуст до первой выгрузки.
+
+// ── Contains: допускаем Bool и Float-формы (образец core/registry) ──
+pattern Contains(s: String, sub: String) -> Bool {
+  let cs = to_string(contains(s, sub))
+  return cs == "true" or cs == "1"
+}
+
+// ── правило 8 для одной строки (копия core/passport ScanString) ──
+pattern PScanString(s: String, path: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let sw1 = redact(to_string(starts_with(s, "sk-")), "hash_only")
+  if sw1 == REF_TRUE { return path + ": строка похожа на секрет (запрещённый префикс)" }
+  let sw2 = redact(to_string(starts_with(s, "ghp_")), "hash_only")
+  if sw2 == REF_TRUE { return path + ": строка похожа на секрет (запрещённый префикс)" }
+  let sw3 = redact(to_string(starts_with(s, "github_pat_")), "hash_only")
+  if sw3 == REF_TRUE { return path + ": строка похожа на секрет (запрещённый префикс)" }
+  let sw4 = redact(to_string(starts_with(s, "xox")), "hash_only")
+  if sw4 == REF_TRUE { return path + ": строка похожа на секрет (запрещённый префикс)" }
+  let dgt = redact(to_string(regex_match("^[0-9]{6,12}$", s)), "hash_only")
+  if dgt == REF_TRUE { return path + ": значение из 6–12 цифр — похоже на Telegram id" }
+  return ""
+}
+
+// ── правило 8 для ПЛОСКОЙ записи (копия core/registry RegScanEntry) ──
+pattern PScanEntry(e: Any, path: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let ks = dict_keys(e)
+  each k in ks {
+    let n1 = redact(to_string(k == "token"), "hash_only")
+    if n1 == REF_TRUE { return path + ": запрещённое имя ключа (token)" }
+    let n2 = redact(to_string(k == "key"), "hash_only")
+    if n2 == REF_TRUE { return path + ": запрещённое имя ключа (key)" }
+    let n3 = redact(to_string(k == "secret"), "hash_only")
+    if n3 == REF_TRUE { return path + ": запрещённое имя ключа (secret)" }
+    let n4 = redact(to_string(k == "password"), "hash_only")
+    if n4 == REF_TRUE { return path + ": запрещённое имя ключа (password)" }
+    let n5 = redact(to_string(k == "api_key"), "hash_only")
+    if n5 == REF_TRUE { return path + ": запрещённое имя ключа (api_key)" }
+    let sub = PScanString(to_string(dict_get(e, k, "")), path + "." + k)
+    let sub_bad = redact(to_string(sub != ""), "hash_only")
+    if sub_bad == REF_TRUE {
+      return sub
+    }
+  }
+  return ""
+}
+
+pattern ValidUnit(u: String) -> Bool {
+  return u == "кг" or u == "л" or u == "м²" or u == "шт"
+}
+
+pattern ValidOrigin(o: String) -> Bool {
+  return o == "manual" or o == "calc-draft"
+}
+
+pattern ValidatePricesMaterials(text: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let jr = try parse_json(text)
+  let none = redact("()", "hash_only")
+  let j_err = redact(to_string(jr), "hash_only")
+  if j_err == none {
+    return "prices_materials: не валидный JSON"
+  }
+  let j = jr.value // allow(unchecked_result): ранний return выше при j_err == none — гвард через redact-барьер (№802)
+  let mut seen_ids = ","
+  let mut seen_pairs = ","
+  each e in j {
+    let id = to_string(e.id)
+    let id_ok = redact(to_string(regex_match("^[a-z0-9][a-z0-9-]{0,63}$", id)), "hash_only")
+    if id_ok != REF_TRUE {
+      return "prices_materials: id должен быть ^[a-z0-9][a-z0-9-]{0,63}$ (запись " + redact(id, "all") + ")"
+    }
+    let dup = redact(to_string(Contains(seen_ids, "," + id + ",")), "hash_only")
+    if dup == REF_TRUE {
+      return "prices_materials: id не уникален: " + redact(id, "all")
+    }
+    seen_ids = seen_ids + id + ","
+    let name = to_string(e.name)
+    let name_ok = redact(to_string(name != "" and len(name) <= 200.0), "hash_only")
+    if name_ok != REF_TRUE {
+      return "prices_materials: name обязателен, ≤ 200 символов (запись " + redact(id, "all") + ")"
+    }
+    let unit = to_string(e.unit)
+    let unit_ok = redact(to_string(ValidUnit(unit)), "hash_only")
+    if unit_ok != REF_TRUE {
+      return "prices_materials: unit должен быть кг|л|м²|шт (запись " + redact(id, "all") + ")"
+    }
+    let pair = name + "|" + unit
+    let dup_pair = redact(to_string(Contains(seen_pairs, "," + pair + ",")), "hash_only")
+    if dup_pair == REF_TRUE {
+      return "prices_materials: пара name+unit не уникальна (запись " + redact(id, "all") + ")"
+    }
+    seen_pairs = seen_pairs + pair + ","
+    let ap = e.approved
+    let ap_ok = redact(to_string(ap == true or ap == false), "hash_only")
+    if ap_ok != REF_TRUE {
+      return "prices_materials: approved должен быть true|false (запись " + redact(id, "all") + ")"
+    }
+    let org = to_string(e.origin)
+    let org_ok = redact(to_string(ValidOrigin(org)), "hash_only")
+    if org_ok != REF_TRUE {
+      return "prices_materials: origin должен быть manual|calc-draft (запись " + redact(id, "all") + ")"
+    }
+    let sec = PScanEntry(e, "registry/prices_materials/" + id)
+    let sec_empty = redact(to_string(sec == ""), "hash_only")
+    if sec_empty != REF_TRUE {
+      return "prices_materials: " + redact(sec, "all")
+    }
+  }
+  return ""
+}
+
+pattern LoadPricesMaterials(text: String) -> List {
+  // голый parse_json возвращает разобранное значение напрямую (обёртка
+  // {ok, value} — только у try-формы; cf. LoadPricesParams)
+  return parse_json(text)
+}
