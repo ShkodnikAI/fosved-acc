@@ -146,9 +146,11 @@ pattern OpenPRRepo(repo: String, path: String, new_text: String, title: String, 
   }
   // 6) ветка acc-edit/<path-slug>-<ts> сразу на новом коммите
   //    (АСС-4.2 A.1: общий префикс конвейера правок; прежний acc-ui/
-  //    заменён — имя ветки тесты не сверяют, вызовы не менялись)
+  //    заменён — имя ветки тесты не сверяют, вызовы не менялись.
+  //    Slug: .json срезается (прежний контракт реестров), остаточные
+  //    / и . → дефис — prices.html → prices-html)
   let ts = to_int(now_unix())
-  let branch = "acc-edit/" + replace(replace(path, "/", "-"), ".json", "") + "-" + to_string(ts)
+  let branch = "acc-edit/" + replace(replace(replace(path, ".json", ""), "/", "-"), ".", "-") + "-" + to_string(ts)
   let ref_body = json_encode({ref: "refs/heads/" + branch, sha: commit_sha})
   let r6 = try http.SafePost(base_s + "/repos/" + repo + "/git/refs", ref_body, h)
   let ref_ref = GhField(r6, "ref", "")
