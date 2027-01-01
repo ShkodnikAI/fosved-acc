@@ -1,0 +1,500 @@
+// Редактор — автооткат после деплоя (наряд АСС-4.4, блок A; ТЗ «Один
+// конвейер правок» п. 6: «после деплоя Дежурный проверяет страницу;
+// при сбое — автооткат и сообщение владельцу», страховка решения Б
+// §17 п. 8). Завершает страховку жизненного цикла PR АСС-4.2/4.3:
+//
+//   merge (4.3) → записи editor_merge в журнале → тик проверки страницы
+//   полигона по паспорту (expect_text) → ok (конец) | не ok ×2 (деплой
+//   Pages асинхронен, тик */5) | 3-я неудача → revert Git Data API →
+//   revert-PR (title "editor: revert <path>", head acc-edit/revert-…)
+//   → CI зелёный → мерж конвейером 4.3 → страница вернулась → ок.
+//   Карточка владельцу (шов bot.SecSend, как EdReject 4.2).
+//
+// EdRollbackOnce() -> String — один проход по новым записям журнала:
+//   1. токен ACC_GITHUB_TOKEN fail-closed (пусто/Err → "error: …" БЕЗ
+//      запроса — рецепт OpenPRRepo); база ACC_GITHUB_API_BASE (тест —
+//      мок);
+//   2. паспорт полигона из зеркала data/sites/polygon/passport.json
+//      (рецепт DutyReadPassport; источник истины — sites/polygon/): url
+//      + checks.pages[{path, expect_text}]; нет/нечитаем — error без
+//      запросов;
+//   3. новые записи editor_merge (query id > kv-курсор ed_rb_cursor,
+//      each — рецепт SecSiteDetail): текст "PR#<n> <head_sha>";
+//   4. по каждой (паттерн EdHandleMerge): done-kv → пропущено;
+//      GET /pulls/{n} → title editor: <path> (revert — editor: revert
+//      <path>); path вне checks.pages → журнал editor_pagecheck skip;
+//      вердикт страницы EdPageVerdict (дословно рецепт DutyCheckPage:
+//      SafeGet url+path, contains expect_text, >10 с — slow): ok →
+//      журнал editor_pagecheck ok; не ok → попытки kv ed_rb_att_<n>:
+//      1–2 → wait (деплой Pages асинхронен ~1–3 мин, тик */5), 3-я →
+//      откат;
+//   5. откат (Git Data API целиком GET+POST, рецепт OpenPRRepo):
+//      GET /commits/{head_sha} → parents[0] = P1 (main до мержа — ветка
+//      PR «один коммит», 4.2) → GET /commits/{P1} → tree.sha (состояние
+//      до правки) → POST /git/commits {message, tree, parents:
+//      [head_sha]} (три-way merge в PR: tree(M) == tree(head_sha) при
+//      чистом merge 4.3 → ours не отличим от базы → merge берёт theirs
+//      → дерево P1) → POST /git/refs acc-edit/revert-<slug>-<ts> →
+//      POST /pulls {title: "editor: revert <path>", base: main} —
+//      фильтры конвейера 4.3 соблюдены → CI зелёный → мерж тиком 4.3;
+//      журнал editor_rollback; карточка владельцу; сбой любого шага →
+//      карточка «откат не удался — ручной revert», done=failed;
+//   6. revert-запись (title editor: revert <path>) проверяется той же
+//      проверкой (страница вернулась); сломалась даже после отката →
+//      НЕ откат отката (запрет зацикливания): карточка «ручной разбор»,
+//      done=failed;
+//   7. свод "rollback: checked=N wait=M reverted=K skip=S err=E sent=F".
+//
+// EdRollbackTick() — zero-arg таргет крона (прецедент DutyTickAll,
+// #54 B.1). EdRollbackBootstrap() — идемпотентная регистрация тика
+// (cron_list перед add — дубль prompt создаёт вторую джобу; прецедент
+// merge.mlog/duty schedule.mlog): нет джобы EdRollbackTick →
+// cron_add("*/5 * * * *", "EdRollbackTick", "Europe/Minsk", "skip"),
+// затем один проход сразу (ТЗ §15 — без пачки). Вызов — маршрут
+// /internal/editor/bootstrap (app.mlog, B.1) рядом с EdBootstrap().
+//
+// Безопасность: токен только в заголовке Authorization (GhHeaders), в
+// журнал/ответы/ошибки не выводится; sha/tree — БЕЗ моста redact(…,
+// "all") — 40-символьный hex попадает в энтропийную сеть (Uw-18) и был
+// бы замаскирован → API-вызовы сломались бы (решение merge.mlog 4.3);
+// sha не секрет. title/path/url/причины карточек — только через мост
+// redact(…, "all") (ADR-0154 §10). Разбор JSON-массивов (parents) —
+// рецепт core/passport.mlog CheckSources (json_get → type_of == "List"
+// → get + dict_get). SQL — литеральная схема site, параметры ?1/?2
+// (гард АСС-1.12); чтение строк — query, решения — redact-барьеры.
+
+import core/http as http
+import core/github_pr as ghpr
+import core/store as st
+import core/ledger as lg
+import modules/secretary/bot as bot
+
+// http-ответ → распарсенный JSON (Any) или "" (сентинел не-List/Err).
+// Рецепт GhField / merge.mlog EdJson: to_string → барьер Err → parse_json.
+pattern EdJson(resp: Any<public>) -> Any {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let text = to_string(resp)
+  let none = redact("()", "hash_only")
+  let is_err = redact(text, "hash_only")
+  if is_err == none {
+    return ""
+  }
+  let p = try parse_json(text)
+  let p_ok = redact(to_string(p.ok), "hash_only")
+  if p_ok != REF_TRUE {
+    return ""
+  }
+  // allow(unchecked_result): ранний return выше при p_ok != true — гвард через redact-барьер (№802)
+  return p.value
+}
+
+// Вердикт страницы полигона: ok | down | no_text | slow. Дословно рецепт
+// DutyCheckPage (modules/duty/check.mlog) — копия, не импорт: области
+// кода волн не пересекаются. GET — только SafeGet (домен — из паспорта,
+// гард allowlist; тест — METALOGOS_HTTP_ALLOW_PRIVATE).
+pattern EdPageVerdict(base: String, path: String, expect_text: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let NONE = redact("()", "hash_only")
+  let t0 = now()
+  let r = try http.SafeGet(base + path, 15.0)
+  let ms = (now() - t0) * 1000.0
+  let is_err = redact(to_string(r), "hash_only")
+  if is_err == NONE {
+    return "down"
+  }
+  let body = to_string(r)
+  let ms_ok = redact(to_string(ms <= 10000.0), "hash_only")
+  if ms_ok != REF_TRUE {
+    return "slow"
+  }
+  let text_ok = redact(to_string(contains(body, expect_text)), "hash_only")
+  if text_ok == REF_TRUE {
+    return "ok"
+  }
+  return "no_text"
+}
+
+// path из title конвейера 4.2: "editor: <path>" → <path>; не конвейерный
+// title → "". Префикс "editor: " — 8 символов; substring с float-границами
+// (рецепт SecDispatch).
+pattern EdTitlePath(title: String) -> String {
+  let has = redact(to_string(starts_with(title, "editor: ")), "hash_only")
+  if has != redact(to_string(true), "hash_only") {
+    return ""
+  }
+  return substring(title, 8.0, to_float(to_string(len(title))))
+}
+
+// revert-пометка: "revert <path>" → "yes" + <path>; иначе "no". Гард от
+// откатa отката (зацикливание) в EdHandleMerge.
+pattern EdIsRevert(path_s: String) -> String {
+  let has = redact(to_string(starts_with(path_s, "revert ")), "hash_only")
+  if has == redact(to_string(true), "hash_only") {
+    return "yes"
+  }
+  return "no"
+}
+
+// expect_text + паспортный path по цели правки: "<ppath>|<expect>" или
+// "" (вне checks.pages — вердикт невозможен). Паспортные path — с
+// ведущим "/", титульные — без: матчится "/"+path или точный path.
+// each на ВЕРХНЕМ уровне (в VM-бэкенде each внутри if не исполняется —
+// проба в отчёте Дежурного); ранний return при совпадении.
+pattern EdPageOf(pages: Any, target: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let is_list = redact(to_string(type_of(pages) == "List"), "hash_only")
+  if is_list == REF_TRUE {
+    each p in pages {
+      let ppath = to_string(dict_get(p, "path", ""))
+      let expect = to_string(dict_get(p, "expect_text", ""))
+      let hit1 = redact(to_string(ppath == "/" + target), "hash_only")
+      let hit2 = redact(to_string(ppath == target), "hash_only")
+      if hit1 == REF_TRUE {
+        return ppath + "|" + expect
+      }
+      if hit2 == REF_TRUE {
+        return ppath + "|" + expect
+      }
+    }
+  }
+  return ""
+}
+
+// kv-чтение в float: нет/пусто/не float → dflt (попытки/курсор).
+// try-результат — TryResult-Struct: ok-гвард + .value (рецепт GhField №952).
+pattern EdKvFloat(key: String, dflt: Float) -> Float {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let raw = to_string(kv_get(key))
+  let none = redact(to_string(raw == "()" or raw == ""), "hash_only")
+  if none == REF_TRUE {
+    return dflt
+  }
+  let f = try to_float(raw)
+  let f_ok = redact(to_string(f.ok), "hash_only")
+  if f_ok != REF_TRUE {
+    return dflt
+  }
+  // allow(unchecked_result): ok-гвард выше через redact-барьер (№802)
+  return f.value
+}
+
+// сдвиг курсора только вперёд (id больше текущего): завершённая запись
+// никогда не обрабатывается повторно.
+pattern EdCursorMove(id_f: Float) -> String {
+  let cur = EdKvFloat("ed_rb_cursor", 0.0)
+  let fwd = redact(to_string(id_f > cur), "hash_only")
+  if fwd == redact(to_string(true), "hash_only") {
+    let _ = kv_set("ed_rb_cursor", to_string(id_f))
+  }
+  return "ok"
+}
+
+// журнал editor_pagecheck (slug journal, как editor_merge 4.3).
+pattern EdLogPageCheck(details: String) -> String {
+  let _ = st.SiteInit("journal")
+  let _ = lg.Journal("journal", "editor_pagecheck", details)
+  return "ok"
+}
+
+// карточка владельцу — шов Секретаря (рецепт EdReject 4.2: owner пуст →
+// только журнал выше; текст — мосты redact(…,"all") на каждом
+// недоверенном куске; полигон — mock_sends по kv acc_mock_send).
+// Возврат "1" (отправлено) / "0" (нет owner) — для счётчика sent.
+pattern EdCard(text: String) -> String {
+  let owner = try env_or("ACC_OWNER_TG_ID", "")
+  let owner_s = to_string(owner)
+  let no_owner = redact(to_string(owner_s == "()" or owner_s == ""), "hash_only")
+  if no_owner == redact(to_string(true), "hash_only") {
+    return "0"
+  }
+  let _ = bot.SecSend(redact(owner_s, "all"), text)
+  return "1"
+}
+
+// журнал editor_rollback + карточка владельцу об откате (или его сбое).
+// details — "PR#n revert PR#R <url>"; card_text — готовый текст.
+pattern EdLogRollback(details: String, card_text: String) -> String {
+  let _ = st.SiteInit("journal")
+  let _ = lg.Journal("journal", "editor_rollback", details)
+  let _ = EdCard(card_text)
+  return "ok"
+}
+
+// Обработка ОДНОЙ записи editor_merge (id_f — её id в events; text —
+// "PR#<n> <head_sha>"). Возврат: ok | wait | skip | reverted | failed |
+// err | done (уже завершена). err — GitHub-нечитаемость (тихо,
+// повторится); failed — громко (журнал + карточка + done).
+pattern EdHandleMerge(id_f: Float, text: String, site_base: String, pages: Any, h: Any, base_s: String) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  // 1) разбор "PR#<n> <sha>"
+  let parts = split(text, " ")
+  let np = len(parts)
+  let np_ok = redact(to_string(to_float(to_string(np)) >= 2.0), "hash_only")
+  if np_ok != REF_TRUE {
+    return "skip"
+  }
+  let t0 = to_string(get(parts, 0.0))
+  let pr_pref = redact(to_string(starts_with(t0, "PR#")), "hash_only")
+  if pr_pref != REF_TRUE {
+    return "skip"
+  }
+  let n_s = substring(t0, 3.0, to_float(to_string(len(t0))))
+  let n_v = try to_int(n_s)
+  let n_ok = redact(to_string(n_v.ok), "hash_only")
+  if n_ok != REF_TRUE {
+    return "skip"
+  }
+  // allow(unchecked_result): try-гвард выше (№802)
+  let n = n_v.value
+  let sha = to_string(get(parts, 1.0))
+  // 2) done-kv → пропустить (курсор двинут ранее)
+  let dv = to_string(kv_get("ed_rb_done_" + n_s))
+  let done = redact(to_string(dv == "1"), "hash_only")
+  if done == REF_TRUE {
+    return "done"
+  }
+  // 3) PR полигона → title (конвейер 4.2 B.5: "editor: <path>")
+  let r1 = try http.SafeGetH(base_s + "/repos/ShkodnikAI/acc-polygon/pulls/" + to_string(n), h)
+  let pr = EdJson(r1)
+  let pr_obj = redact(to_string(type_of(pr) == "Struct"), "hash_only")
+  if pr_obj != REF_TRUE {
+    return "err"
+  }
+  let title = to_string(dict_get(pr, "title", ""))
+  let tp = EdTitlePath(title)
+  let tp_empty = redact(to_string(tp == ""), "hash_only")
+  if tp_empty == REF_TRUE {
+    // запись не конвейера 4.2 (чужая в журнале) — тихо
+    let _ = EdCursorMove(id_f)
+    return "skip"
+  }
+  let is_rev = EdIsRevert(tp)
+  let mut target = tp
+  if redact(to_string(is_rev == "yes"), "hash_only") == REF_TRUE {
+    target = substring(tp, 7.0, to_float(to_string(len(tp))))
+  }
+  // 4) expect по паспорту; нет — skip с журналом (вердикт невозможен)
+  let page = EdPageOf(pages, target)
+  let page_empty = redact(to_string(page == ""), "hash_only")
+  if page_empty == REF_TRUE {
+    let _ = EdLogPageCheck("PR#" + to_string(n) + " skip(нет expect)")
+    let _ = EdCursorMove(id_f)
+    let _ = kv_set("ed_rb_done_" + n_s, "1")
+    return "skip"
+  }
+  let pparts = split(page, "|")
+  let ppath = to_string(get(pparts, 0.0))
+  let expect = to_string(get(pparts, 1.0))
+  // 5) вердикт страницы (рецепт DutyCheckPage)
+  let verdict = EdPageVerdict(site_base, ppath, expect)
+  let v_ok = redact(to_string(verdict == "ok"), "hash_only")
+  if v_ok == REF_TRUE {
+    let _ = EdLogPageCheck("PR#" + to_string(n) + " ok " + verdict)
+    let _ = EdCursorMove(id_f)
+    let _ = kv_set("ed_rb_done_" + n_s, "1")
+    return "ok"
+  }
+  // 6) не ok: попытки 1–2 — wait (деплой Pages асинхронен), 3-я — решение
+  let att_key = "ed_rb_att_" + n_s
+  let att = EdKvFloat(att_key, 0.0) + 1.0
+  let _ = kv_set(att_key, to_string(att))
+  let is_wait = redact(to_string(att < 3.0), "hash_only")
+  if is_wait == REF_TRUE {
+    let _ = EdLogPageCheck("PR#" + to_string(n) + " wait " + verdict + " (" + to_string(to_int(att)) + "/3)")
+    return "wait"
+  }
+  // 3-я неудача
+  if redact(to_string(is_rev == "yes"), "hash_only") == REF_TRUE {
+    // страница не восстановилась даже после отката — НЕ откат отката
+    let _ = EdLogPageCheck("PR#" + to_string(n) + " failed(после отката) " + verdict)
+    let _ = EdLogRollback("PR#" + to_string(n) + " failed(после отката) " + verdict, "АСС Редактор: страница полигона " + redact(target, "all") + " не восстановилась после автоотката (PR#" + to_string(n) + ", вердикт " + verdict + ") — требуется ручной разбор.")
+    let _ = EdCursorMove(id_f)
+    let _ = kv_set("ed_rb_done_" + n_s, "1")
+    return "failed"
+  }
+  // 7) откат: Git Data API GET+POST (прецедент OpenPRRepo)
+  //   7a. head_sha → parent[0] = P1 (main до мержа)
+  let r2 = try http.SafeGetH(base_s + "/repos/ShkodnikAI/acc-polygon/commits/" + sha, h)
+  let c1 = EdJson(r2)
+  let c1_obj = redact(to_string(type_of(c1) == "Struct"), "hash_only")
+  if c1_obj != REF_TRUE {
+    return "err"
+  }
+  let parents = json_get(c1, "parents", "")
+  let parents_list = redact(to_string(type_of(parents) == "List"), "hash_only")
+  if parents_list != REF_TRUE {
+    return "err"
+  }
+  let p0 = get(parents, 0.0)
+  let p1 = to_string(dict_get(p0, "sha", ""))
+  let p1_ok = redact(to_string(p1 != ""), "hash_only")
+  if p1_ok != REF_TRUE {
+    return "err"
+  }
+  //   7b. P1 → tree.sha (состояние до правки)
+  let r3 = try http.SafeGetH(base_s + "/repos/ShkodnikAI/acc-polygon/commits/" + p1, h)
+  let c2 = EdJson(r3)
+  let c2_obj = redact(to_string(type_of(c2) == "Struct"), "hash_only")
+  if c2_obj != REF_TRUE {
+    return "err"
+  }
+  let p1tree = ghpr.GhField(r3, "tree.sha", "")
+  let tree_ok = redact(to_string(p1tree != ""), "hash_only")
+  if tree_ok != REF_TRUE {
+    return "err"
+  }
+  //   7c. revert-коммит поверх head_sha с деревом P1
+  let mut cmsg = "Revert \"editor: "
+  cmsg = cmsg + redact(target, "all") + "\" (АСС-4.4: страница не прошла проверку после деплоя)"
+  let cbody = json_encode({message: cmsg, tree: p1tree, parents: [sha]})
+  let r4 = try http.SafePost(base_s + "/repos/ShkodnikAI/acc-polygon/git/commits", cbody, h)
+  let rsha = ghpr.GhField(r4, "sha", "")
+  let rsha_ok = redact(to_string(rsha != ""), "hash_only")
+  if rsha_ok != REF_TRUE {
+    let _ = EdLogRollback("PR#" + to_string(n) + " failed(commit)", "АСС Редактор: автооткат не удался (revert-коммит не создан, PR#" + to_string(n) + ", страница " + redact(target, "all") + ") — требуется ручной revert.")
+    let _ = EdCursorMove(id_f)
+    let _ = kv_set("ed_rb_done_" + n_s, "1")
+    return "failed"
+  }
+  //   7d. ветка acc-edit/revert-<slug>-<ts> (slug — рецепт OpenPRRepo)
+  let slug = replace(replace(replace(target, ".json", ""), "/", "-"), ".", "-")
+  let branch = "acc-edit/revert-" + slug + "-" + to_string(to_int(now_unix()))
+  let ref_body = json_encode({ref: "refs/heads/" + branch, sha: rsha})
+  let r5 = try http.SafePost(base_s + "/repos/ShkodnikAI/acc-polygon/git/refs", ref_body, h)
+  let ref_ref = ghpr.GhField(r5, "ref", "")
+  let ref_ok = redact(to_string(ref_ref != ""), "hash_only")
+  if ref_ok != REF_TRUE {
+    let _ = EdLogRollback("PR#" + to_string(n) + " failed(branch)", "АСС Редактор: автооткат не удался (ветка revert не создана, PR#" + to_string(n) + ", страница " + redact(target, "all") + ") — требуется ручной revert.")
+    let _ = EdCursorMove(id_f)
+    let _ = kv_set("ed_rb_done_" + n_s, "1")
+    return "failed"
+  }
+  //   7e. revert-PR → конвейер 4.3 смержит после зелёного CI
+  let pr_title = "editor: revert " + target
+  let mut pr_body = "Автооткат АСС-4.4 (страховка решения Б §17 п. 8): страница "
+  pr_body = pr_body + redact(target, "all") + " не прошла проверку после деплоя PR#" + to_string(n) + " (три попытки, тик */5). Revert на дерево main до мержа.\n\nCI полигона должен стать зелёным (сайт вернулся), мерж — конвейером АСС-4.3."
+  let pull_body = json_encode({title: pr_title, body: pr_body, head: branch, base: "main"})
+  let r6 = try http.SafePost(base_s + "/repos/ShkodnikAI/acc-polygon/pulls", pull_body, h)
+  let pr_num = ghpr.GhField(r6, "number", "")
+  let pr_url = ghpr.GhField(r6, "html_url", "")
+  let pr_ok = redact(to_string(pr_num != "" or pr_url != ""), "hash_only")
+  if pr_ok != REF_TRUE {
+    let _ = EdLogRollback("PR#" + to_string(n) + " failed(pull)", "АСС Редактор: автооткат не удался (revert-PR не создан, PR#" + to_string(n) + ", страница " + redact(target, "all") + ") — требуется ручной revert.")
+    let _ = EdCursorMove(id_f)
+    let _ = kv_set("ed_rb_done_" + n_s, "1")
+    return "failed"
+  }
+  let mut det = "PR#" + to_string(n) + " revert PR#" + pr_num
+  det = det + " " + redact(pr_url, "all")
+  let mut card = "АСС Редактор: автооткат полигона — правка "
+  card = card + redact(target, "all") + " (PR#" + to_string(n) + ") не прошла проверку страницы после деплоя (" + verdict + "). Создан revert-PR " + redact(pr_url, "all") + " — мерж после зелёного CI."
+  let _ = EdLogRollback(det, card)
+  let _ = EdCursorMove(id_f)
+  let _ = kv_set("ed_rb_done_" + n_s, "1")
+  return "reverted"
+}
+
+// Один проход отката (A.2): токен fail-closed → паспорт полигона →
+// новые записи editor_merge → обработка по одной (EdHandleMerge) →
+// свод "rollback: checked=N wait=M reverted=K skip=S err=E sent=F".
+pattern EdRollbackOnce() -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  // 0) токен fail-closed: пусто/Err → понятная ошибка БЕЗ запроса
+  let token = try env_or("ACC_GITHUB_TOKEN", "")
+  let token_s = to_string(token)
+  let no_token = redact(to_string(token_s == "()" or token_s == ""), "hash_only")
+  if no_token == REF_TRUE {
+    return "error: не настроен ACC_GITHUB_TOKEN (docs/runbook/deploy.md, шаг 2)"
+  }
+  let base = try env_or("ACC_GITHUB_API_BASE", "https://api.github.com")
+  // мост №952: base — публичный адрес, low-entropy (рецепт OpenPRRepo)
+  let mut base_s = redact(to_string(base), "all")
+  let base_empty = redact(to_string(base_s == "()" or base_s == ""), "hash_only")
+  if base_empty == REF_TRUE {
+    base_s = "https://api.github.com"
+  }
+  let h = ghpr.GhHeaders(token_s)
+  // 1) паспорт полигона из зеркала (рецепт DutyReadPassport); источник
+  //    истины — sites/polygon/passport.json, раскладывает деплой/сид
+  let ptext = read_file_or("data/sites/polygon/passport.json", "")
+  let p_empty = redact(to_string(ptext == ""), "hash_only")
+  if p_empty == REF_TRUE {
+    return "error: паспорт полигона не найден (data/sites/polygon/passport.json)"
+  }
+  let pj = try parse_json(ptext)
+  let pj_ok = redact(to_string(pj.ok), "hash_only")
+  if pj_ok != REF_TRUE {
+    return "error: паспорт полигона нечитаем"
+  }
+  // allow(unchecked_result): ok-гвард выше через redact-барьер (№802)
+  let pv = pj.value
+  let site_base = to_string(pv.url)
+  let pages = pv.checks.pages
+  // 2) журнал: схема + новые записи editor_merge (курсор kv)
+  let _ = st.SiteInit("journal")
+  let cursor = EdKvFloat("ed_rb_cursor", 0.0)
+  let mut checked = 0.0
+  let mut wait_n = 0.0
+  let mut reverted = 0.0
+  let mut skip_n = 0.0
+  let mut err_n = 0.0
+  each row in query("SELECT id, text FROM site.events WHERE kind = ?1 AND id > ?2 ORDER BY id ASC LIMIT 20", ["editor_merge", cursor]) {
+    let id_f = to_float(to_string(row.id))
+    let txt = to_string(row.text)
+    let v = EdHandleMerge(id_f, txt, site_base, pages, h, base_s)
+    let is_ok = redact(to_string(v == "ok"), "hash_only")
+    let is_wait = redact(to_string(v == "wait"), "hash_only")
+    let is_rev = redact(to_string(v == "reverted"), "hash_only")
+    let is_skip = redact(to_string(v == "skip" or v == "done"), "hash_only")
+    let is_err = redact(to_string(v == "err" or v == "failed"), "hash_only")
+    if is_ok == REF_TRUE {
+      checked = checked + 1.0
+    }
+    if is_wait == REF_TRUE {
+      wait_n = wait_n + 1.0
+    }
+    if is_rev == REF_TRUE {
+      reverted = reverted + 1.0
+    }
+    if is_skip == REF_TRUE {
+      skip_n = skip_n + 1.0
+    }
+    if is_err == REF_TRUE {
+      err_n = err_n + 1.0
+    }
+  }
+  // свод после цикла (накопление строк — вне each, NB SecStatusLine);
+  // карточки уходят при reverted/failed — sent = reverted + failed
+  let mut rep = "rollback: checked="
+  rep = rep + redact(to_string(checked), "all") + " wait=" + redact(to_string(wait_n), "all") + " reverted=" + redact(to_string(reverted), "all") + " skip=" + redact(to_string(skip_n), "all") + " err=" + redact(to_string(err_n), "all") + " sent=" + redact(to_string(reverted + err_n), "all")
+  return rep
+}
+
+pattern EdRollbackTick() -> String {
+  // таргет крона: zero-arg (прецедент DutyTickAll, #54 B.1)
+  return EdRollbackOnce()
+}
+
+pattern EdRollbackBootstrap() -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  // идемпотентность: счёт EdRollbackTick-джоб — each на ВЕРХНЕМ уровне
+  // (each внутри if в VM-бэкенде не исполняется — проба в отчёте
+  // Дежурного); cron_list перед cron_add — дублей не создаём.
+  let mut found_n = 0.0
+  each j in cron_list() {
+    let p = to_string(j.prompt)
+    let is_new = redact(to_string(p == "EdRollbackTick"), "hash_only")
+    if is_new == REF_TRUE {
+      found_n = found_n + 1.0
+    }
+  }
+  let mut action = "exists"
+  if redact(to_string(found_n == 0.0), "hash_only") == REF_TRUE {
+    // аргументы — литералы (public): expr/prompt/tz без ПДн, байт-в-байт
+    let _ = cron_add("*/5 * * * *", "EdRollbackTick", "Europe/Minsk", "skip")
+    action = "created"
+  }
+  // один проход сразу (ТЗ §15 — без пачки)
+  let run = EdRollbackOnce()
+  return "editor-rollback bootstrap: action=" + action + "\n" + run
+}

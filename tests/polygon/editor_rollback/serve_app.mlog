@@ -1,0 +1,79 @@
+profile capability { allow_carrier: "http_post" }
+// Служебное serve-приложение полигона отката Редактора (наряд АСС-4.4,
+// C.1/C.2) — НЕ прод. Запускается tests/polygon/editor_rollback/run.sh и
+// tests/editorrollbackapi/run.sh (порт 18588, только localhost; шапка
+// profile legacy egress permissive_with_audit добавляется AUG-копией в
+// run.sh — мост №325/ADR-0161, цепочка sha→URL, как в tests/registryapi).
+// ТЕСТОВЫЕ маршруты /test/*:
+//   /test/rollback-tick (POST) — один проход EdRollbackOnce()
+//   /test/merge-tick (POST)    — один проход EdMergeOnce() (конвейер 4.3,
+//                                сценарий замыкания: revert-PR мержится)
+//   /test/merge-log?n&sha (GET) — посадка записи editor_merge в журнал
+//                                (имитация мержа 4.3 без реального API)
+//   /test/kv-clear?k (GET)     — сброс kv-ключа тика между сценариями
+//                                (курсор ed_rb_cursor / попытки / done)
+//   /test/event-count?slug&kind — событий вида kind в events сайта
+//   /test/mock-sends (GET)     — число карточек владельцу (mock_sends)
+// Прод-логика — целиком в modules/editor/rollback.mlog и merge.mlog;
+// прямых имён схем в маршрутах нет — только st.SiteDb(slug) (гард
+// АСС-1.5 A.4.3). Декларация capability allow_carrier http_post —
+// POST /pulls/{n}/merge необратимый носитель (ADR-0203 §2.4; прецедент
+// tests/polygon/editor_merge).
+
+import core/store as st
+import core/ledger as lg
+import modules/editor/rollback as edroll
+import modules/editor/merge as edmerge
+
+db { url: "sqlite:data/acc.db" }
+memory { persist: "data/memory.db" }
+
+mlogserver {
+  port: 18588
+  host: "127.0.0.1"
+
+  route "/test/rollback-tick" method=POST {
+    let r = edroll.EdRollbackOnce()
+    return respond(redact(r, "all"))
+  }
+
+  route "/test/merge-tick" method=POST {
+    let r = edmerge.EdMergeOnce()
+    return respond(redact(r, "all"))
+  }
+
+  route "/test/merge-log" method=GET {
+    let n = redact(to_string(query_param("n")), "all")
+    let sha = redact(to_string(query_param("sha")), "all")
+    let _ = lg.Journal("journal", "editor_merge", "PR#" + n + " " + sha)
+    return respond("200 logged")
+  }
+
+  route "/test/kv-clear" method=GET {
+    let k = redact(to_string(query_param("k")), "all")
+    let _ = kv_delete(k)
+    return respond("200 cleared")
+  }
+
+  route "/test/event-count" method=GET {
+    let slug = query_param("slug")
+    let _ = st.SiteDb(redact(to_string(slug), "all"))
+    let kind = query_param("kind")
+    let n = query_scalar("SELECT COUNT(*) FROM site.events WHERE kind = ?1", [kind])
+    return respond("200 " + redact(to_string(n), "all"))
+  }
+
+  route "/test/seed" method=GET {
+    // АСС-1.13: run-полоса не материализует memory { persist } — засев
+    // prologue (kv acc_mock_send=1) до serve не доживает. Сеем в
+    // serve-процессе — в ту же kv, которую читает SecSend (прецедент
+    // tests/polygon/secretary/serve_app.mlog /test/seed).
+    let _ = kv_set("acc_mock_send", "1")
+    return respond("200 seeded")
+  }
+
+  route "/test/mock-sends" method=GET {
+    let n = query_scalar("SELECT COUNT(*) FROM mock_sends", [])
+    return respond("200 " + redact(to_string(n), "all"))
+  }
+}

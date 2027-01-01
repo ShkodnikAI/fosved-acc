@@ -105,6 +105,10 @@ jobs:
         run: bash tests/polygon/editor_merge/run.sh mlog | tee polygon-editor-merge.out | grep -q "POLYGON editor-merge 9/9"
       - name: Редактор — механика мержа (АСС-4.3 C.1) — 6/6, мок GitHub
         run: bash tests/editormergeapi/run.sh mlog | tee editormergeapi.out | grep -q "EDITORMERGE OK 6/6"
+      - name: Полигон отката Редактора (АСС-4.4 C.2) — 12/12, моки GitHub+сайт
+        run: bash tests/polygon/editor_rollback/run.sh mlog | tee polygon-editor-rollback.out | grep -q "POLYGON editor-rollback 12/12"
+      - name: Редактор — механика отката (АСС-4.4 C.1) — 7/7, моки GitHub+сайт
+        run: bash tests/editorrollbackapi/run.sh mlog | tee editorrollbackapi.out | grep -q "EDITORROLLBACK OK 7/7"
       - name: Полигон «мёртвой руки» (АСС-1.6 A.3) — 3/3
         run: bash tests/polygon/heartbeat/run.sh mlog | tee polygon-heartbeat.out | grep -q "POLYGON heartbeat 3/3"
       - name: Mini App — сессии и каркас (АСС-2.2 A.3) — 7/7

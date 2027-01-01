@@ -1,0 +1,26 @@
+// Подготовка полигона отката (наряд АСС-4.4, C.1/C.2) — запуск в
+// run-режиме из корня временного дерева (run.sh). Та же главная БД и
+// kv, что и у serve-процесса полигона (data/acc.db, data/memory.db):
+//   1. таблица mock_sends (мок шва SecSend) + kv acc_mock_send=1
+//      (прецедент полигона Секретаря; в проде шов шлёт через Telegram);
+//   2. журнал (сайт journal): SiteInit — таблицы site.events для
+//      editor_merge / editor_pagecheck / editor_rollback.
+import core/store as st
+
+db { url: "sqlite:data/acc.db" }
+memory { persist: "data/memory.db" }
+
+pattern Main1(x: String) -> String {
+  // 1) мок доставки Telegram
+  let gi = grant_issue("db:insert:mock_sends", 60, "unlimited")
+  let _ = db_execute_with_grant(gi, "CREATE TABLE IF NOT EXISTS mock_sends (ts REAL, text TEXT)", [])
+  let _ = kv_set("acc_mock_send", "1")
+  // 2) журнал: ATTACH + схема (Journal делает только ATTACH)
+  let _ = st.SiteDb("journal")
+  let _ = st.SiteInit("journal")
+  return "prologue ok"
+}
+
+flow Main {
+  input: String = "" -> Main1 -> output
+}
