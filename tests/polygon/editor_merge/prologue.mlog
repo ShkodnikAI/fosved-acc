@@ -1,0 +1,21 @@
+// Подготовка полигона мержа (наряд АСС-4.3, C.2) — запуск в run-режиме
+// из корня временного дерева (run.sh). Та же главная БД и kv, что и у
+// serve-процесса полигона (data/acc.db, data/memory.db): журнал (сайт
+// journal): SiteInit — таблицы site.events для editor_merge. Мок-шов
+// SecSend (mock_sends) не нужен: EdMerge не пишет владельцу, только
+// журнал.
+import core/store as st
+
+db { url: "sqlite:data/acc.db" }
+memory { persist: "data/memory.db" }
+
+pattern Main1(x: String) -> String {
+  // журнал: ATTACH + схема (Journal делает только ATTACH)
+  let _ = st.SiteDb("journal")
+  let _ = st.SiteInit("journal")
+  return "prologue ok"
+}
+
+flow Main {
+  input: String = "" -> Main1 -> output
+}

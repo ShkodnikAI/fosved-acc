@@ -51,7 +51,7 @@ while [ "$i" -lt 180 ]; do
   sleep 1
 done
 
-# D.1.4: три bootstrap-маршрута, только localhost, тело и URL подавлены,
+# D.1.4: четыре bootstrap-маршрута, только localhost, тело и URL подавлены,
 # одна строка с кодами ответов (duty — до 180 с: при сбое сайта цикл
 # подтверждения ждёт 60 с, tests/serve/duty_serve.sh:81).
 # #54 A.1-бис (аудит 20.11): токен — заголовком X-Internal-Token, не в
@@ -69,6 +69,8 @@ if [ -n "${ACC_INTERNAL_TOKEN:-}" ]; then
   d=$(curl -s -o /dev/null -w '%{http_code}' --max-time 180 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/duty/bootstrap")
   l=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/deadlines/bootstrap")
   s=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/secretary/bootstrap")
+  # АСС-4.3 B.2: тик авто-мержа Редактора (EdMergeTick */5, идемпотентно)
+  e=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -H "X-Internal-Token: ${ACC_INTERNAL_TOKEN}" "http://127.0.0.1:${PORT}/internal/editor/bootstrap")
   # #54 A.1-кватер/пента (аудит 25.11): диагностика БЕЗ значения.
   # token_len — длина значения переменной: хвостовые пробел/перевод
   # строки в Render дают len на 1-2 больше видимого значения (заголовок
@@ -80,7 +82,7 @@ if [ -n "${ACC_INTERNAL_TOKEN:-}" ]; then
     *ACC_INTERNAL_TOKEN*) al=yes ;;
     *) al=no ;;
   esac
-  echo "bootstrap: duty=${d} deadlines=${l} secretary=${s} token_len=${#ACC_INTERNAL_TOKEN} allowlist_has_token=${al}"
+  echo "bootstrap: duty=${d} deadlines=${l} secretary=${s} editor=${e} token_len=${#ACC_INTERNAL_TOKEN} allowlist_has_token=${al}"
 else
   echo "bootstrap: skipped (ACC_INTERNAL_TOKEN не задан)"
 fi

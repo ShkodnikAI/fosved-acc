@@ -1,0 +1,38 @@
+profile capability { allow_carrier: "http_post" }
+// Служебное serve-приложение полигона мержа Редактора (наряд АСС-4.3,
+// C.2) — НЕ прод. Запускается tests/polygon/editor_merge/run.sh и
+// tests/editormergeapi/run.sh (порт 18488, только localhost; шапка
+// profile legacy egress permissive_with_audit добавляется AUG-копией в
+// run.sh — мост №325/ADR-0161, цепочка sha→URL, как в tests/registryapi).
+// ТЕСТОВЫЕ маршруты /test/*:
+//   /test/merge-tick (POST) — один проход EdMergeOnce()
+//   /test/event-count?slug&kind  — событий вида kind в events сайта (журнал)
+// Прод-логика — целиком в modules/editor/merge.mlog; прямых имён схем
+// нет — только st.SiteDb(slug) (гард АСС-1.5 A.4.3).
+// Декларация capability allow_carrier http_post — POST /pulls/{n}/merge
+// необратимый носитель (ADR-0203 §2.4), без неё serve отказывает
+// IRREVERSIBLE_NO_GRANT ДО действия (прецедент tests/polygon/editor).
+
+import core/store as st
+import modules/editor/merge as edmerge
+
+db { url: "sqlite:data/acc.db" }
+memory { persist: "data/memory.db" }
+
+mlogserver {
+  port: 18488
+  host: "127.0.0.1"
+
+  route "/test/merge-tick" method=POST {
+    let r = edmerge.EdMergeOnce()
+    return respond(redact(r, "all"))
+  }
+
+  route "/test/event-count" method=GET {
+    let slug = query_param("slug")
+    let _ = st.SiteDb(redact(to_string(slug), "all"))
+    let kind = query_param("kind")
+    let n = query_scalar("SELECT COUNT(*) FROM site.events WHERE kind = ?1", [kind])
+    return respond("200 " + redact(to_string(n), "all"))
+  }
+}

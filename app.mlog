@@ -24,6 +24,7 @@ import core/github_pr as ghpr
 import core/ledger as lg
 import core/store as st
 import modules/intake/form as intake_form
+import modules/editor/merge as edmerge
 
 db { url: "sqlite:data/acc.db" }
 
@@ -191,6 +192,31 @@ mlogserver {
       return respond("401 " + json_encode({error: "unauthorized"}))
     }
     let report = sec.SecBootstrap()
+    return respond("200 " + json_encode({report: report}))
+  }
+
+  // Наряд АСС-4.3 B.1: регистрация тика авто-мержа Редактора
+  // (EdMergeTick */5, идемпотентно) + один проход сразу. Токен — как у
+  // соседних bootstrap-маршрутов (fail-closed).
+  route "/internal/editor/bootstrap" method=GET {
+    let REF_TRUE = redact(to_string(true), "hash_only")
+    let REF_FALSE = redact(to_string(false), "hash_only")
+    // #54 A.1-кватер/пента (аудит 25.11, проба 17 на 0.42.0): env() вне
+    // allowlist и при незаданной переменной даёт Err — to_string(Err) ==
+    // "()", НЕ "" (проба: gated=[()] unset=[()]); сравнение — после
+    // trim обеих сторон (хвостовые пробел/перевод строки в значении
+    // переменной Render нормализуются в заголовке, env() — нет).
+    let expected = try env("ACC_INTERNAL_TOKEN")
+    let expected_s = trim(to_string(expected))
+    if expected_s == "" or expected_s == "()" then {
+      return respond("503 " + json_encode({error: "internal token not configured"}))
+    }
+    let got = trim(redact(request_header("X-Internal-Token"), "all"))
+    let ok = redact(to_string(redact(got, "hash_only") == redact(expected_s, "hash_only")), "hash_only")
+    if ok == REF_FALSE then {
+      return respond("401 " + json_encode({error: "unauthorized"}))
+    }
+    let report = edmerge.EdBootstrap()
     return respond("200 " + json_encode({report: report}))
   }
 
