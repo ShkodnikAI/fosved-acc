@@ -1,0 +1,205 @@
+// Редактор — авто-мерж мелких правок полигона (наряд АСС-4.3, блок A;
+// ТЗ §16 этап 3, §17 п. 8 решение Б). Завершает жизненный цикл чернового
+// PR из АСС-4.2: CI полигона на head PR зелёный → POST /pulls/{n}/merge,
+// журнал editor_merge. Красный/незавершённый CI → тихий wait, тик
+// повторяет проверку. Автооткат после деплоя — АСС-4.4, здесь нет.
+//
+// EdMergeOnce() -> String — один проход по открытым PR полигона:
+//   1. токен ACC_GITHUB_TOKEN fail-closed (пусто/Err → "error: …" БЕЗ
+//      запроса — рецепт OpenPRRepo); база ACC_GITHUB_API_BASE (тест — мок);
+//   2. GET /repos/ShkodnikAI/acc-polygon/pulls?state=open&base=main
+//      (JSON-массив);
+//   3. фильтр конвейера 4.2 B.5: title начинается с "editor:" И head.ref
+//      с "acc-edit/" — чужие PR пропускаются молча (ни запросов, ни учёта);
+//   4. на каждый конвейерный: GET /commits/{head_sha}/check-runs
+//      (CI полигона — job "check"): runs = 0 / есть незавершённый или
+//      красный (conclusion вне success|skipped|neutral) → wait; все
+//      зелёные → POST /pulls/{n}/merge {merge_method:"merge",
+//      commit_title, sha: head_sha} — sha-гард гонки (head сменился
+//      после проверки → GitHub 409 → wait, переосмысление следующим
+//      тиком); merged:true → Journal("journal","editor_merge","PR#N sha");
+//      иначе wait (тихо);
+//   5. возврат "merge: merged=N wait=M err=K" (счётчики, без ПДн).
+//
+// EdMergeTick() — zero-arg таргет крона (прецедент DutyTickAll: пустой
+// payload диспатчер передаёт как 0 аргументов, #54 B.1).
+// EdBootstrap() — идемпотентная регистрация тика (cron_list перед add —
+// прецедент deliver.mlog/schedule.mlog; cron_add с тем же prompt создаёт
+// дубль): нет джобы EdMergeTick → cron_add("*/5 * * * *", "EdMergeTick",
+// "Europe/Minsk", "skip"); затем один проход сразу (ТЗ §15 — без пачки).
+// Вызов — маршрут /internal/editor/bootstrap (app.mlog, B.1) из
+// scripts/start.sh (B.2): в 0.32.0 нет стартового хука (проба).
+//
+// Разбор JSON-массивов (pulls, check_runs) — прецедент
+// core/passport.mlog CheckSources: parse_json → json_get → type_of ==
+// "List" → each + dict_get.
+//
+// Безопасность: токен только в заголовке Authorization (GhHeaders), в
+// журнал/ответы/ошибки не выводится; NB: head_sha в merge-теле и журнале
+// идёт БЕЗ моста redact(…,"all") — 40-символьный hex попадает в
+// энтропийную сеть (факт 29.11: hmac64hex масируется как credential,
+// находка Uw-18) → замаскированный sha сломал бы merge и откат 4.4;
+// значения из http-ответов — public/untrusted (№952), но sha не секрет.
+// commit_title — только redact(title,"all") + литерал; адресные
+// аргументы URL — base_s через мост redact(…,"all") (№952/ADR-0154 §10,
+// рецепт OpenPRRepo) + number как int-литерал из to_int.
+
+import core/http as http
+import core/github_pr as ghpr
+import core/store as st
+import core/ledger as lg
+
+// http-ответ → распарсенный JSON (Any) или "" (сентинел не-List).
+// Рецепт GhField (core/github_pr.mlog): to_string → барьер Err → parse_json.
+pattern EdJson(resp: Any<public>) -> Any {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let text = to_string(resp)
+  let none = redact("()", "hash_only")
+  let is_err = redact(text, "hash_only")
+  if is_err == none {
+    return ""
+  }
+  let p = try parse_json(text)
+  let p_ok = redact(to_string(p.ok), "hash_only")
+  if p_ok != REF_TRUE {
+    return ""
+  }
+  // allow(unchecked_result): ранний return выше при p_ok != true — гвард через redact-барьер (№802)
+  return p.value
+}
+
+// зелёность check-runs: runs > 0 и каждый completed с conclusion
+// success|skipped|neutral. Возврат "green" | "wait" (красные/
+// незавершённые) | "err" (ответ нечитаем). Мутация C.3(а) и тесты C.1
+// держат этот гвард.
+pattern EdChecksGreen(cr: Any) -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  let runs = json_get(cr, "check_runs", "")
+  let is_list = redact(to_string(type_of(runs) == "List"), "hash_only")
+  if is_list != REF_TRUE {
+    return "err"
+  }
+  let mut total = 0.0
+  let mut green = 0.0
+  each run in runs {
+    total = total + 1.0
+    let st_s = to_string(dict_get(run, "status", ""))
+    let con_s = to_string(dict_get(run, "conclusion", ""))
+    let done = redact(to_string(st_s == "completed"), "hash_only")
+    let good = redact(to_string(con_s == "success" or con_s == "skipped" or con_s == "neutral"), "hash_only")
+    let run_ok = redact(to_string(done == REF_TRUE and good == REF_TRUE), "hash_only")
+    if run_ok == REF_TRUE {
+      green = green + 1.0
+    }
+  }
+  let all_green = redact(to_string(total > 0.0 and green == total), "hash_only")
+  if all_green == REF_TRUE {
+    return "green"
+  }
+  return "wait"
+}
+
+pattern EdMergeOnce() -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  // 0) токен fail-closed: пусто/Err → понятная ошибка БЕЗ запроса
+  let token = try env_or("ACC_GITHUB_TOKEN", "")
+  let token_s = to_string(token)
+  let no_token = redact(to_string(token_s == "()" or token_s == ""), "hash_only")
+  if no_token == REF_TRUE {
+    return "error: не настроен ACC_GITHUB_TOKEN (docs/runbook/deploy.md, шаг 2)"
+  }
+  let base = try env_or("ACC_GITHUB_API_BASE", "https://api.github.com")
+  // мост №952: base — публичный адрес, low-entropy (рецепт OpenPRRepo)
+  let mut base_s = redact(to_string(base), "all")
+  let base_empty = redact(to_string(base_s == "()" or base_s == ""), "hash_only")
+  if base_empty == REF_TRUE {
+    base_s = "https://api.github.com"
+  }
+  let h = ghpr.GhHeaders(token_s)
+  // 1) открытые PR полигона с базой main
+  let r1 = try http.SafeGetH(base_s + "/repos/ShkodnikAI/acc-polygon/pulls?state=open&base=main&per_page=20", h)
+  let pulls = EdJson(r1)
+  let pulls_list = redact(to_string(type_of(pulls) == "List"), "hash_only")
+  if pulls_list != REF_TRUE {
+    return "error: github: список PR нечитаем"
+  }
+  let mut merged = 0.0
+  let mut wait = 0.0
+  let mut err = 0.0
+  each pr in pulls {
+    let title = to_string(dict_get(pr, "title", ""))
+    let head_v = dict_get(pr, "head", "")
+    let head_ref = to_string(dict_get(head_v, "ref", ""))
+    let head_sha = to_string(dict_get(head_v, "sha", ""))
+    let number = to_int(to_string(dict_get(pr, "number", 0.0)))
+    // 2) фильтр конвейера 4.2 B.5: чужие PR — молча (ни запросов, ни учёта)
+    let t_ok = redact(to_string(starts_with(title, "editor:")), "hash_only")
+    if t_ok == REF_TRUE {
+      let b_ok = redact(to_string(starts_with(head_ref, "acc-edit/")), "hash_only")
+      if b_ok == REF_TRUE {
+        // 3) CI полигона на head: check-runs
+        let r2 = try http.SafeGetH(base_s + "/repos/ShkodnikAI/acc-polygon/commits/" + head_sha + "/check-runs?per_page=50", h)
+        let cr = EdJson(r2)
+        let verdict = EdChecksGreen(cr)
+        let is_green = redact(to_string(verdict == "green"), "hash_only")
+        if is_green == REF_TRUE {
+          // 4) merge с sha-гардом (head сменился → 409 → wait)
+          // NB: head_sha без redact — энтропийная сеть масирует hex (см. шапку)
+          let mbody = json_encode({merge_method: "merge", commit_title: redact(title, "all") + " (auto-merge)", sha: head_sha})
+          let r3 = try http.SafePost(base_s + "/repos/ShkodnikAI/acc-polygon/pulls/" + to_string(number) + "/merge", mbody, h)
+          let m_flag = ghpr.GhField(r3, "merged", "")
+          let m_ok = redact(to_string(m_flag == "true"), "hash_only")
+          if m_ok == REF_TRUE {
+            let _ = st.SiteInit("journal")
+            // журнал: number (int) и head_sha — без redact: sha нужен
+            // автооткату 4.4, масирование сломало бы откат (см. шапку)
+            let _ = lg.Journal("journal", "editor_merge", "PR#" + to_string(number) + " " + head_sha)
+            merged = merged + 1.0
+          } else {
+            // не merged (409 гонка, 405 метод, сеть) — тихий wait
+            wait = wait + 1.0
+          }
+        } else {
+          let is_err = redact(to_string(verdict == "err"), "hash_only")
+          if is_err == REF_TRUE {
+            err = err + 1.0
+          } else {
+            // красный/незавершённый CI — wait, тик повторит
+            wait = wait + 1.0
+          }
+        }
+      }
+    }
+  }
+  return "merge: merged=" + redact(to_string(merged), "all") + " wait=" + redact(to_string(wait), "all") + " err=" + redact(to_string(err), "all")
+}
+
+pattern EdMergeTick() -> String {
+  // таргет крона: zero-arg (прецедент DutyTickAll, #54 B.1 — пустой
+  // payload диспатчер передаёт как 0 аргументов)
+  return EdMergeOnce()
+}
+
+pattern EdBootstrap() -> String {
+  let REF_TRUE = redact(to_string(true), "hash_only")
+  // идемпотентность: счёт EdMergeTick-джоб — each на ВЕРХНЕМ уровне
+  // (each внутри if в VM-бэкенде не исполняется — проба в отчёте
+  // Дежурного); cron_list перед cron_add — дублей не создаём.
+  let mut found_n = 0.0
+  each j in cron_list() {
+    let p = to_string(j.prompt)
+    let is_new = redact(to_string(p == "EdMergeTick"), "hash_only")
+    if is_new == REF_TRUE {
+      found_n = found_n + 1.0
+    }
+  }
+  let mut action = "exists"
+  if redact(to_string(found_n == 0.0), "hash_only") == REF_TRUE {
+    // аргументы — литералы (public): expr/prompt/tz без ПДн, байт-в-байт
+    let _ = cron_add("*/5 * * * *", "EdMergeTick", "Europe/Minsk", "skip")
+    action = "created"
+  }
+  // один проход сразу (ТЗ §15 — без пачки)
+  let run = EdMergeOnce()
+  return "editor-merge bootstrap: action=" + action + "\n" + run
+}

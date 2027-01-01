@@ -101,6 +101,10 @@ jobs:
         run: bash tests/polygon/editor/run.sh mlog | tee polygon-editor.out | grep -q "POLYGON editor 14/14"
       - name: Редактор — механика GitHub (АСС-4.2 C.1) — 5/5, мок GitHub
         run: bash tests/editorapi/run.sh mlog | tee editorapi.out | grep -q "EDITORAPI OK 5/5"
+      - name: Полигон мержа Редактора (АСС-4.3 C.2) — 9/9, мок GitHub
+        run: bash tests/polygon/editor_merge/run.sh mlog | tee polygon-editor-merge.out | grep -q "POLYGON editor-merge 9/9"
+      - name: Редактор — механика мержа (АСС-4.3 C.1) — 6/6, мок GitHub
+        run: bash tests/editormergeapi/run.sh mlog | tee editormergeapi.out | grep -q "EDITORMERGE OK 6/6"
       - name: Полигон «мёртвой руки» (АСС-1.6 A.3) — 3/3
         run: bash tests/polygon/heartbeat/run.sh mlog | tee polygon-heartbeat.out | grep -q "POLYGON heartbeat 3/3"
       - name: Mini App — сессии и каркас (АСС-2.2 A.3) — 7/7
@@ -250,7 +254,7 @@ jobs:
           # маршруты, когда serve уже поднялся; duty при сбое сайта ждёт
           # 60 с подтверждения) — ждём её до ~180 с.
           for i in $(seq 1 90); do
-            docker logs acc 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' && break
+            docker logs acc 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 editor=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' && break
             sleep 2
           done
           docker logs acc > acc-run1.log 2>&1
@@ -258,7 +262,7 @@ jobs:
           # Проверка 1: строка сида в логе старта (АСС-3.2: +prices_materials → registry=4).
           grep -q '^seed: sites=2 registry=4 static=3$' acc-run1.log
           # Проверка D.2.1: все три расписания зарегистрированы на старте.
-          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run1.log
+          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 editor=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run1.log
           # Проверка 2: паспорт сайта оказался на диске.
           docker exec acc test -f /app/data/sites/tega/passport.json
           # Проверка 4: /health → ok.
@@ -280,13 +284,13 @@ jobs:
             sleep 1
           done
           for i in $(seq 1 90); do
-            docker logs acc2 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' && break
+            docker logs acc2 2>&1 | grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 editor=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' && break
             sleep 2
           done
           docker logs acc2 > acc-run2.log 2>&1
           tail -20 acc-run2.log
           grep -q '^seed: sites=2 registry=4 static=3$' acc-run2.log
-          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run2.log
+          grep -q '^bootstrap: duty=200 deadlines=200 secretary=200 editor=200 token_len=[0-9][0-9]* allowlist_has_token=yes$' acc-run2.log
           # Проверка 3: маркер состояния пережил перезапуск.
           docker exec acc2 test -f /app/data/sites/tega/state.marker
           # Проверка D.2.2: повторный старт не создал дублей duty-tick —
