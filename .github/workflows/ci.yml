@@ -97,6 +97,10 @@ jobs:
         run: bash tests/polygon/deadlines/run.sh mlog | tee polygon-deadlines.out | grep -q "POLYGON deadlines 5/5"
       - name: Полигон Секретаря (АСС-1.5 A.5) — 5/5
         run: bash tests/polygon/secretary/run.sh mlog | tee polygon-secretary.out | grep -q "POLYGON secretary 6/6"
+      - name: Полигон Редактора (АСС-4.2 C.2/C.3) — 14/14, мок GitHub
+        run: bash tests/polygon/editor/run.sh mlog | tee polygon-editor.out | grep -q "POLYGON editor 14/14"
+      - name: Редактор — механика GitHub (АСС-4.2 C.1) — 5/5, мок GitHub
+        run: bash tests/editorapi/run.sh mlog | tee editorapi.out | grep -q "EDITORAPI OK 5/5"
       - name: Полигон «мёртвой руки» (АСС-1.6 A.3) — 3/3
         run: bash tests/polygon/heartbeat/run.sh mlog | tee polygon-heartbeat.out | grep -q "POLYGON heartbeat 3/3"
       - name: Mini App — сессии и каркас (АСС-2.2 A.3) — 7/7
