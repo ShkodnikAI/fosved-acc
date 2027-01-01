@@ -1,0 +1,66 @@
+profile capability { allow_carrier: "send_message" allow_carrier: "http_post" }
+// Служебное serve-приложение полигона Редактора (наряд АСС-4.2, C.3) —
+// НЕ прод. Запускается tests/polygon/editor/run.sh и tests/editorapi/run.sh
+// (порт 18458 / 10001, только localhost; шапка profile legacy
+// egress permissive_with_audit добавляется AUG-копией в run.sh — мост
+// №325/ADR-0161, цепочка sha→URL в OpenPRRepo, как в tests/registryapi).
+// ТЕСТОВЫЕ маршруты /test/*:
+//   /test/apply (POST) — карточка правки JSON → ed.EdApply(json_body())
+//   /test/mock-count   — сколько сообщений записал мок шва SecSend
+//   /test/mock-contains?needle=X — yes/no: есть ли подстрока в мок-сообщениях
+//   /test/event-count?slug&kind  — событий вида kind в events сайта (журнал)
+//   /test/seed (POST)  — засев мок-шва kv acc_mock_send=1 (АСС-1.13:
+//      run-полоса 0.34–0.38.x не материализует memory { persist };
+//      повторный kv_set идемпотентен)
+// Прод-логика — целиком в modules/editor/edit.mlog; прямых имён схем нет —
+// только st.SiteDb(slug) (гард АСС-1.5 A.4.3).
+
+import core/store as st
+import modules/editor/edit as ed
+
+db { url: "sqlite:data/acc.db" }
+memory { persist: "data/memory.db" }
+
+mlogserver {
+  port: 18458
+  host: "127.0.0.1"
+
+  route "/test/apply" method=POST {
+    let r = ed.EdApply(json_body())
+    return respond(redact(r, "all"))
+  }
+
+  route "/test/seed" method=POST {
+    let _ = kv_set("acc_mock_send", "1")
+    return respond("200 seeded")
+  }
+
+  route "/test/mock-count" method=GET {
+    let n = query_scalar("SELECT COUNT(*) FROM mock_sends", [])
+    return respond("200 " + redact(to_string(n), "all"))
+  }
+
+  route "/test/mock-contains" method=GET {
+    let needle = query_param("needle")
+    let REF_TRUE = redact(to_string(true), "hash_only")
+    let mut found = 0.0
+    each row in query("SELECT text FROM mock_sends", []) {
+      let hit = redact(to_string(contains(redact(to_string(row.text), "all"), redact(to_string(needle), "all"))), "hash_only")
+      if hit == REF_TRUE {
+        found = found + 1.0
+      }
+    }
+    if redact(to_string(found > 0.0), "hash_only") == REF_TRUE {
+      return respond("200 yes")
+    }
+    return respond("200 no")
+  }
+
+  route "/test/event-count" method=GET {
+    let slug = query_param("slug")
+    let _ = st.SiteDb(redact(to_string(slug), "all"))
+    let kind = query_param("kind")
+    let n = query_scalar("SELECT COUNT(*) FROM site.events WHERE kind = ?1", [kind])
+    return respond("200 " + redact(to_string(n), "all"))
+  }
+}
